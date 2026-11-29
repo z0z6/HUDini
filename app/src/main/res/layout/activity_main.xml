@@ -28,6 +28,7 @@
         <Button android:id="@+id/btnTarget" style="@style/HudButton" android:text="@string/btn_target" />
         <Button android:id="@+id/btnZero" style="@style/HudButton" android:text="@string/btn_zero" />
         <Button android:id="@+id/btnAuto" style="@style/HudButton" android:text="@string/btn_auto" />
+        <Button android:id="@+id/btnSun" style="@style/HudButton" android:text="@string/btn_sun" />
         <Button android:id="@+id/btnManual" style="@style/HudButton" android:text="@string/btn_manual" />
         <Button android:id="@+id/btnMode" style="@style/HudButton" android:text="@string/btn_mode_mag" />
         <Button android:id="@+id/btnReset" style="@style/HudButton" android:text="@string/btn_reset" />

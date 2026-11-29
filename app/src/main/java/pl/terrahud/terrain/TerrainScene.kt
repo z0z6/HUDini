@@ -108,7 +108,22 @@ class TerrainScene(
         cosD = DoubleArray(dist.size) { cos(delta[it]) }
     }
 
-    private val tmp = DoubleArray(2)
+    /** Wysokość terenu [m n.p.m.] (NaN = brak danych). */
+    fun elevationAt(lat: Double, lon: Double): Double = elev.elevation(lat, lon)
+
+    /** Maksymalna pozorna elewacja terenu wzdłuż azymutu do odległości upTo [deg]. */
+    fun maskAngle(azDeg: Double, upTo: Double): Double {
+        val sa = sin(azDeg * Geo.DEG)
+        val ca = cos(azDeg * Geo.DEG)
+        val ll = DoubleArray(2)
+        var maxA = -90.0
+        for (j in dist.indices) {
+            if (dist[j] >= upTo) break
+            val a = sampleAngle(sa, ca, j, ll)
+            if (!a.isNaN() && a > maxA) maxA = a
+        }
+        return maxA
+    }
 
     /** Elewacja pozorna terenu w próbce j wzdłuż azymutu (NaN = brak danych). */
     private fun sampleAngle(sinAz: Double, cosAz: Double, j: Int, ll: DoubleArray): Double {

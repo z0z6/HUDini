@@ -1,29 +1,54 @@
 package pl.terrahud.app
 
+import pl.terrahud.terrain.Identification2
 import pl.terrahud.terrain.Visibility
 
-/** Opis namierzonego celu. */
+/** Opis namierzonego celu (obiekt, szczyt, teren albo sam kierunek). */
 data class TargetInfo(
+    /** Tytuł, np. "Kościół św. Anny", "Most na rzece Narew", "TEREN". */
     val name: String,
+    /** Typ obiektu, np. "Dzwonnica", "Szczyt", "Teren". */
+    val kindLabel: String,
+    /** Miejscowość, w której/przy której leży cel. */
+    val locality: String,
     val isPeak: Boolean,
-    val peakId: Long,
+    val isStructure: Boolean,
+    /** id szczytu/obiektu OSM, -1 = teren/kierunek. */
+    val objectId: Long,
+    /** Współrzędne (NaN = znany tylko kierunek). */
     val lat: Double,
     val lon: Double,
+    /** Wysokość wierzchołka / punktu [m n.p.m.]. */
     val height: Double,
+    /** Wysokość konstrukcji nad gruntem [m] (NaN gdy nie dotyczy). */
+    val structHeight: Double,
+    val heightEstimated: Boolean,
     val distance: Double,
     val azimuth: Double,
+    /** Elewacja punktu celowania na obiekcie [deg]. */
     val elevation: Double,
+    /** Elewacja wierzchołka [deg] – do zerowania. */
+    val elTop: Double,
+    /** Połowa szerokości kątowej obiektu [deg]. */
+    val azHalf: Double,
     val confidence: Double,
     val rangeMin: Double,
     val rangeMax: Double,
     val margin: Double,
     val visibility: Visibility?,
     val separation: Double,
-    val runnerUp: String?,
+    /** Inne możliwe obiekty z prawdopodobieństwem. */
+    val alternatives: List<String>,
+    /** Miejscowości wzdłuż kierunku celowania ("*" = najbardziej prawdopodobne). */
+    val corridor: List<String>,
+    /** Skąd pochodzą współrzędne: OBIEKT / TEREN / PRAWDOPODOBNY OBIEKT / KIERUNEK. */
+    val source: String,
     val mgrs: String,
     /** Różnica wysokości cel – obserwator [m]. */
     val deltaH: Double
-)
+) {
+    val hasPosition: Boolean get() = !lat.isNaN() && !lon.isNaN()
+}
 
 /** Stan współdzielony pomiędzy ekranami (HUD <-> mapa). */
 object AppState {
@@ -34,6 +59,8 @@ object AppState {
     @Volatile var heading: Double = Double.NaN
     @Volatile var hfov: Double = 60.0
     @Volatile var target: TargetInfo? = null
+    /** Ostatnie pełne wskazanie celownikiem (korytarz, kandydaci) – dla mapy. */
+    @Volatile var lastIdent: Identification2? = null
 
     /** Ręcznie ustawiona pozycja obserwatora (z mapy) – [lat, lon] lub null = GPS. */
     @Volatile var manualLocation: DoubleArray? = null

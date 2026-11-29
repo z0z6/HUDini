@@ -25,8 +25,8 @@
 
     <style name="HudButton" parent="Widget.AppCompat.Button.Borderless">
         <item name="android:layout_width">96dp</item>
-        <item name="android:layout_height">38dp</item>
-        <item name="android:layout_marginTop">3dp</item>
+        <item name="android:layout_height">34dp</item>
+        <item name="android:layout_marginTop">2dp</item>
         <item name="android:minHeight">0dp</item>
         <item name="android:minWidth">0dp</item>
         <item name="android:paddingStart">4dp</item>

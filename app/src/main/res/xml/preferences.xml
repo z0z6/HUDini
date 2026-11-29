@@ -33,6 +33,28 @@
             app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="Obiekty architektoniczne i miejscowości">
+        <ListPreference
+            app:key="struct_radius_km"
+            app:title="Zasięg obiektów (wieże, kościoły, mosty…)"
+            app:entries="@array/struct_radius_entries"
+            app:entryValues="@array/struct_radius_values"
+            app:defaultValue="25"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:key="show_structures"
+            app:title="Pokazuj obiekty w HUD"
+            app:defaultValue="true" />
+        <SwitchPreferenceCompat
+            app:key="show_places"
+            app:title="Pokazuj nazwy miejscowości przy horyzoncie"
+            app:defaultValue="true" />
+        <SwitchPreferenceCompat
+            app:key="include_turbines"
+            app:title="Uwzględniaj turbiny wiatrowe"
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="Kamera i kalibracja">
         <EditTextPreference
             app:key="fov_correction"

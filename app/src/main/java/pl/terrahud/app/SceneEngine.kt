@@ -11,6 +11,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.terrahud.data.PeakRepository
+import pl.terrahud.data.StructureData
+import pl.terrahud.data.StructureRepository
+import pl.terrahud.terrain.Identifier
+import pl.terrahud.terrain.PlaceObs
+import pl.terrahud.terrain.StructObs
 import pl.terrahud.data.TerrainRepository
 import pl.terrahud.geo.ObserverFrame
 import pl.terrahud.terrain.Peak
@@ -32,10 +37,14 @@ data class Settings(
     val fovCorrectionPct: Double,
     val hudColor: String,
     val recalcDistanceM: Double,
-    val maxLabels: Int
+    val maxLabels: Int,
+    val structRadiusKm: Int,
+    val showStructures: Boolean,
+    val showPlaces: Boolean,
+    val includeTurbines: Boolean
 ) {
     /** Klucz parametrów wpływających na obliczenia sceny. */
-    val sceneKey: String get() = "$radiusKm|$eyeHeight|$refractionK|$useGpsAltitude"
+    val sceneKey: String get() = "$radiusKm|$eyeHeight|$refractionK|$useGpsAltitude|$structRadiusKm|$includeTurbines"
 
     companion object {
         fun load(ctx: Context): Settings {
@@ -51,7 +60,11 @@ data class Settings(
                 fovCorrectionPct = d("fov_correction", 0.0).coerceIn(-20.0, 20.0),
                 hudColor = p.getString("hud_color", "green") ?: "green",
                 recalcDistanceM = d("recalc_distance", 150.0).coerceIn(20.0, 5000.0),
-                maxLabels = p.getString("max_labels", "30")?.toIntOrNull() ?: 30
+                maxLabels = p.getString("max_labels", "30")?.toIntOrNull() ?: 30,
+                structRadiusKm = p.getString("struct_radius_km", "25")?.toIntOrNull() ?: 25,
+                showStructures = p.getBoolean("show_structures", true),
+                showPlaces = p.getBoolean("show_places", true),
+                includeTurbines = p.getBoolean("include_turbines", true)
             )
         }
     }
@@ -63,6 +76,9 @@ class SceneData(
     val terrain: TerrainScene,
     val skyline: Skyline,
     val peaks: List<PeakObs>,
+    val structures: List<StructObs>,
+    val places: List<PlaceObs>,
+    val structRadius: Double,
     val groundElevation: Double,
     val altitudeSource: String
 )
@@ -81,6 +97,7 @@ sealed class SceneStatus {
 class SceneEngine(context: Context, private val scope: CoroutineScope) {
     private val terrainRepo = TerrainRepository(context.applicationContext)
     private val peakRepo = PeakRepository(context.applicationContext)
+    private val structRepo = StructureRepository(context.applicationContext)
 
     private val _status = MutableStateFlow<SceneStatus>(SceneStatus.Idle)
     val status: StateFlow<SceneStatus> = _status
@@ -102,6 +119,9 @@ class SceneEngine(context: Context, private val scope: CoroutineScope) {
     private var peaks: List<Peak> = emptyList()
     private var peaksCenter: DoubleArray? = null
     private var peaksRadius = 0.0
+    private var structData: StructureData? = null
+    private var structCenter: DoubleArray? = null
+    private var structKey = ""
 
     val isBusy: Boolean get() = job?.isActive == true
 
@@ -175,6 +195,25 @@ class SceneEngine(context: Context, private val scope: CoroutineScope) {
             peaksRadius = radius
         }
 
+        // 3b. Obiekty architektoniczne i miejscowości (OSM)
+        val sRadius = minOf(s.structRadiusKm * 1000.0, radius)
+        val sKey = "${s.structRadiusKm}|${s.includeTurbines}"
+        val sc0 = structCenter
+        if (structData == null || sc0 == null || structKey != sKey ||
+            distance(lat, lon, sc0[0], sc0[1]) > sRadius * 0.15) {
+            _status.value = SceneStatus.Loading("POBIERANIE OBIEKTÓW I MIEJSCOWOŚCI (OSM)", 0.63f)
+            try {
+                structData = structRepo.load(lat, lon, sRadius * 1.05, s.includeTurbines)
+                structCenter = doubleArrayOf(lat, lon)
+                structKey = sKey
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _status.value = SceneStatus.Loading("BRAK OBIEKTÓW: ${e.message}", 0.63f)
+            }
+        }
+        val sd = structData
+
         // 4. Wysokość obserwatora
         val ground = model.elevation(lat, lon)
         val (obsH, src) = when {
@@ -198,7 +237,20 @@ class SceneEngine(context: Context, private val scope: CoroutineScope) {
                 ts.observePeak(p)?.let { obs.add(it) }
             }
             obs.sortBy { it.distance }
-            SceneData(frame, ts, sky, obs, ground, src)
+            _status.value = SceneStatus.Loading("ANALIZA OBIEKTÓW I ZASŁANIANIA", 0.96f)
+            val so = ArrayList<StructObs>()
+            val po = ArrayList<PlaceObs>()
+            if (sd != null) {
+                for (st in sd.structures) {
+                    if (!isActive) break
+                    Identifier.observeStructure(ts, st, sRadius)?.let { so.add(it) }
+                }
+                for (place in sd.places) {
+                    if (!isActive) break
+                    Identifier.observePlace(ts, place, sRadius * 1.2)?.let { po.add(it) }
+                }
+            }
+            SceneData(frame, ts, sky, obs, Identifier.applyOcclusion(so), po, sRadius, ground, src)
         }
         scene = result
         _status.value = SceneStatus.Ready(result)

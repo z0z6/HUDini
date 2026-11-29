@@ -6,6 +6,7 @@
     <string name="btn_target">CEL</string>
     <string name="btn_zero">ZERUJ</string>
     <string name="btn_auto">AUTO KAL</string>
+    <string name="btn_sun">SŁOŃCE</string>
     <string name="btn_manual">KAL RĘCZ</string>
     <string name="btn_mode_mag">MAG</string>
     <string name="btn_reset">RESET</string>

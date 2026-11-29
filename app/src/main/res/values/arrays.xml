@@ -15,6 +15,17 @@
         <item>150</item>
     </string-array>
 
+    <string-array name="struct_radius_entries">
+        <item>10 km</item>
+        <item>25 km</item>
+        <item>40 km</item>
+    </string-array>
+    <string-array name="struct_radius_values">
+        <item>10</item>
+        <item>25</item>
+        <item>40</item>
+    </string-array>
+
     <string-array name="altitude_entries">
         <item>Model terenu (DEM) + wysokość oczu – zalecane</item>
         <item>GPS (wysokość n.p.m., Android 14+)</item>

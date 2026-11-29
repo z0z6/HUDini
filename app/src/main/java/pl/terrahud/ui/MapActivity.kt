@@ -12,6 +12,7 @@ import com.google.android.gms.maps.OnMapReadyCallback
 import com.google.android.gms.maps.SupportMapFragment
 import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.MarkerOptions
 import com.google.android.gms.maps.model.PolygonOptions
 import com.google.android.gms.maps.model.PolylineOptions
@@ -130,17 +131,89 @@ class MapActivity : AppCompatActivity(), OnMapReadyCallback {
             }
         }
 
-        // cel
+        // obiekty architektoniczne widoczne z pozycji obserwatora
+        if (sc != null) {
+            val objs = sc.structures.filter { it.visibility != Visibility.HIDDEN }
+                .sortedByDescending { it.visibleSpan * it.s.kind.prior }.take(250)
+            for (o in objs) {
+                m.addMarker(
+                    MarkerOptions().position(LatLng(o.s.lat, o.s.lon))
+                        .title(o.s.displayName)
+                        .snippet(String.format(Locale.US, "%s%s • %.0f m%s • %s", o.s.label,
+                            if (o.s.locality.isNotEmpty()) " • " + o.s.locality else "",
+                            o.s.height, if (o.s.heightEstimated) " (szac.)" else "", HudView.fmtDist(o.distance)))
+                        .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_CYAN))
+                        .alpha(0.8f)
+                )
+            }
+        }
+
+        // korytarz celowania, kandydaci, miejscowości, szacowany punkt
+        val bounds = LatLngBounds.Builder().include(obs)
+        var hasBounds = false
+        AppState.lastIdent?.let { id ->
+            val half = (2.0 * id.sigmaAz).coerceIn(0.3, 12.0)
+            val len = id.corridorLength.coerceAtMost(60_000.0)
+            val ll = DoubleArray(2)
+            val poly = ArrayList<LatLng>()
+            poly.add(obs)
+            var a = -half
+            while (a <= half + 1e-6) {
+                frame.destination(id.azimuth + a, len, ll); poly.add(LatLng(ll[0], ll[1])); a += half / 4
+            }
+            m.addPolygon(PolygonOptions().addAll(poly).strokeColor(Color.argb(220, 255, 140, 0))
+                .strokeWidth(3f).fillColor(Color.argb(45, 255, 140, 0)))
+            frame.destination(id.azimuth, len, ll)
+            m.addPolyline(PolylineOptions().add(obs, LatLng(ll[0], ll[1])).color(Color.argb(200, 255, 140, 0)).width(2f))
+            bounds.include(LatLng(ll[0], ll[1])); hasBounds = true
+            for (cp in id.corridor) {
+                m.addMarker(MarkerOptions().position(LatLng(cp.place.lat, cp.place.lon))
+                    .title(cp.place.name)
+                    .snippet(String.format(Locale.US, "%s • %s wzdłuż kierunku%s", cp.place.type,
+                        HudView.fmtDist(cp.along), if (cp.likely) " • NAJBARDZIEJ PRAWDOPODOBNA" else ""))
+                    .icon(BitmapDescriptorFactory.defaultMarker(
+                        if (cp.likely) BitmapDescriptorFactory.HUE_ORANGE else BitmapDescriptorFactory.HUE_YELLOW))
+                    .alpha(if (cp.likely) 1f else 0.7f))
+            }
+            for (c in id.candidates.take(5)) {
+                if (c === id.best) continue
+                m.addMarker(MarkerOptions().position(LatLng(c.lat, c.lon))
+                    .title(String.format(Locale.US, "%s (%d%%)", c.title, (c.probability * 100).toInt()))
+                    .snippet(c.kindLabel + (if (c.locality.isNotEmpty()) " • " + c.locality else "") + " • " + HudView.fmtDist(c.distance))
+                    .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_ROSE)).alpha(0.75f))
+            }
+        }
+
+        // cel / najbardziej prawdopodobny punkt
         AppState.target?.let { t ->
+            if (!t.hasPosition) return@let
             val tl = LatLng(t.lat, t.lon)
+            val loc = if (t.locality.isNotEmpty()) " • " + t.locality else ""
             m.addMarker(
-                MarkerOptions().position(tl).title("CEL: ${t.name}")
-                    .snippet(String.format(Locale.US, "%.0f m • %s • %s", t.height, HudView.fmtDist(t.distance), t.mgrs))
+                MarkerOptions().position(tl)
+                    .title(String.format(Locale.US, "CEL: %s (%d%%)", t.name, (t.confidence * 100).toInt()))
+                    .snippet(String.format(Locale.US, "%s%s • %s • %s • %s", t.kindLabel, loc,
+                        HudView.fmtDist(t.distance), t.mgrs, t.source))
                     .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_RED))
             )?.showInfoWindow()
             m.addPolyline(PolylineOptions().add(obs, tl).color(Color.RED).width(4f))
+            // przedział odległości dla celu terenowego
+            if (!t.isPeak && !t.isStructure && !t.rangeMin.isNaN()) {
+                val ll = DoubleArray(2)
+                frame.destination(t.azimuth, t.rangeMin, ll); val p1 = LatLng(ll[0], ll[1])
+                frame.destination(t.azimuth, if (t.rangeMax.isFinite()) t.rangeMax else t.distance * 2, ll)
+                m.addPolyline(PolylineOptions().add(p1, LatLng(ll[0], ll[1])).color(Color.argb(255, 255, 60, 60)).width(10f))
+            }
+            bounds.include(tl); hasBounds = true
+            info.text = String.format(Locale.US, "CEL: %s · %s%s · %s", t.name, t.kindLabel, loc, HudView.fmtDist(t.distance))
         }
 
+        if (hasBounds && (AppState.target != null) && !centered) {
+            m.setOnMapLoadedCallback {
+                try { m.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 120)) } catch (e: Exception) { m.moveCamera(CameraUpdateFactory.newLatLngZoom(obs, 12f)) }
+            }
+            centered = true
+        }
         if (!centered || manualOverride != null) {
             m.moveCamera(CameraUpdateFactory.newLatLngZoom(obs, 11f))
             centered = true

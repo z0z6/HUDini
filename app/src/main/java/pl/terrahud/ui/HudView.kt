@@ -15,7 +15,8 @@ import pl.terrahud.app.TargetInfo
 import pl.terrahud.camera.CameraModel
 import pl.terrahud.camera.Pose
 import pl.terrahud.geo.Geo
-import pl.terrahud.terrain.PeakObs
+import pl.terrahud.terrain.Glyph
+import pl.terrahud.terrain.PlaceObs
 import pl.terrahud.terrain.TerrainHit
 import pl.terrahud.terrain.Visibility
 import java.util.Locale
@@ -46,7 +47,11 @@ class HudFrame(
     val showHidden: Boolean,
     val showUnnamed: Boolean,
     val maxLabels: Int,
-    val message: String?
+    val message: String?,
+    val showStructures: Boolean = true,
+    val showPlaces: Boolean = true,
+    /** [azymut, elewacja] Słońca lub null. */
+    val sun: DoubleArray? = null
 )
 
 /**
@@ -126,7 +131,9 @@ class HudView @JvmOverloads constructor(
         }
         drawPitchLadder(canvas, pose, cam)
         f.scene?.let { drawSkyline(canvas, pose, cam, it, f.manualCalib || f.autoCalibRunning) }
-        f.scene?.let { drawPeaks(canvas, pose, cam, it, f) }
+        f.scene?.let { if (f.showPlaces) drawPlaces(canvas, pose, cam, it) }
+        f.scene?.let { drawObjects(canvas, pose, cam, it, f) }
+        drawSun(canvas, pose, cam, f.sun)
         drawTarget(canvas, pose, cam, f.target)
         drawReticle(canvas, pose)
         drawHeadingTape(canvas, pose)
@@ -207,25 +214,57 @@ class HudView @JvmOverloads constructor(
         applyColor()
     }
 
-    private class Label(val p: PeakObs, val x: Float, val y: Float, val priority: Double)
+    /** Element do opisania: szczyt albo obiekt. */
+    private class Label(
+        val x: Float, val y: Float, val yBase: Float,
+        val name: String, val info: String,
+        val priority: Double, val hidden: Boolean, val marginal: Boolean,
+        val glyph: Glyph?, val wPx: Float
+    )
 
-    private fun drawPeaks(c: Canvas, pose: Pose, cam: CameraModel, s: SceneData, f: HudFrame) {
+    private fun drawObjects(c: Canvas, pose: Pose, cam: CameraModel, s: SceneData, f: HudFrame) {
         val half = cam.diagFovDeg / 2 + 1
         val hd = pose.heading
+        val usableW = width - rightInset
         val cand = ArrayList<Label>()
+        val tid = f.target?.objectId ?: Long.MIN_VALUE
         for (p in s.peaks) {
             if (abs(Geo.angleDiff(p.azimuth, hd)) > half) continue
             if (p.visibility == Visibility.HIDDEN && !f.showHidden) continue
             if (p.peak.name.isEmpty() && !f.showUnnamed) continue
             if (!cam.projectAzEl(pose, p.azimuth, p.elevation, tmp)) continue
             val x = tmp[0].toFloat(); val y = tmp[1].toFloat()
-            if (x < -10 || x > width - rightInset + 10 || y < -10 || y > height + 10) continue
-            // priorytet: widoczność, wysokość względna, bliskość
+            if (x < -10 || x > usableW + 10 || y < -10 || y > height + 10) continue
             var pr = p.height + 2000.0 * p.margin.coerceIn(-1.0, 2.0) - p.distance * 0.005
             if (p.peak.name.isNotEmpty()) pr += 500
             if (p.visibility == Visibility.VISIBLE) pr += 1500
-            if (f.target?.peakId == p.peak.id) pr += 1e6
-            cand.add(Label(p, x, y, pr))
+            if (tid == p.peak.id) pr += 1e7
+            val name = if (p.peak.name.isEmpty()) "SZCZYT" else p.peak.name.uppercase(PL)
+            val info = String.format(Locale.US, "%.0f m  %s", p.height, fmtDist(p.distance))
+            cand.add(Label(x, y, y, name, info, pr, p.visibility == Visibility.HIDDEN,
+                p.visibility == Visibility.MARGINAL, null, 0f))
+        }
+        if (f.showStructures) {
+            for (o in s.structures) {
+                if (abs(Geo.angleDiff(o.azimuth, hd)) > half + o.azHalf) continue
+                if (o.visibility == Visibility.HIDDEN && !f.showHidden) continue
+                if (!cam.projectAzEl(pose, o.azimuth, o.elTop, tmp)) continue
+                val x = tmp[0].toFloat(); val y = tmp[1].toFloat()
+                if (!cam.projectAzEl(pose, o.azimuth, o.elVisLow, tmp2)) continue
+                val yb = tmp2[1].toFloat()
+                if (x < -10 || x > usableW + 10 || y < -10 || y > height + 10) continue
+                val wPx = (o.azHalf * cam.pxPerDeg).toFloat()
+                // priorytet: rozmiar kątowy, typ, bliskość
+                var pr = 3000.0 * o.visibleSpan.coerceAtMost(2.0) * o.s.kind.prior + 300.0 * o.s.kind.prior - o.distance * 0.02
+                if (o.s.name.isNotEmpty()) pr += 100
+                if (tid == o.s.id) pr += 1e7
+                val title = o.s.displayName.uppercase(PL)
+                val loc = if (o.s.locality.isNotEmpty() && !title.contains(o.s.locality.uppercase(PL))) " · " + o.s.locality else ""
+                val info = (if (o.s.name.isNotEmpty() && o.s.label != o.s.name) o.s.label + " " else "") +
+                        fmtDist(o.distance) + loc
+                cand.add(Label(x, y, yb, title, info, pr, o.visibility == Visibility.HIDDEN,
+                    o.visibility == Visibility.MARGINAL, o.s.kind.glyph, wPx))
+            }
         }
         cand.sortByDescending { it.priority }
         val placed = ArrayList<RectF>()
@@ -233,35 +272,127 @@ class HudView @JvmOverloads constructor(
         var count = 0
         for (l in cand) {
             if (count >= f.maxLabels) break
-            val hidden = l.p.visibility == Visibility.HIDDEN
-            val marginal = l.p.visibility == Visibility.MARGINAL
-            applyColor(if (hidden) 110 else if (marginal) 190 else 255)
-            // znacznik: odwrócony trójkąt na wierzchołku
+            applyColor(if (l.hidden) 110 else if (l.marginal) 190 else 255)
             val r = 5f * dp
-            path.reset()
-            path.moveTo(l.x - r, l.y - r * 1.6f)
-            path.lineTo(l.x + r, l.y - r * 1.6f)
-            path.lineTo(l.x, l.y)
-            path.close()
-            c.drawPath(path, if (hidden) dashed else line)
-
-            val name = if (l.p.peak.name.isEmpty()) "SZCZYT" else l.p.peak.name.uppercase(Locale.forLanguageTag("pl"))
-            val info = String.format(Locale.US, "%.0f m  %s", l.p.height, fmtDist(l.p.distance))
-            val tw = max(small.measureText(name), small.measureText(info))
+            val topY = drawGlyph(c, l, r)
+            val tw = max(small.measureText(l.name), small.measureText(l.info))
             var placedRect: RectF? = null
             for (lvl in 0..6) {
-                val top = l.y - r * 1.6f - 6 * dp - lineH * 2 - lvl * lineH * 2.1f
+                val top = topY - 6 * dp - lineH * 2 - lvl * lineH * 2.1f
                 val rect = RectF(l.x - tw / 2 - 2 * dp, top, l.x + tw / 2 + 2 * dp, top + lineH * 2)
                 if (rect.top < 34 * dp) break
                 if (placed.none { RectF.intersects(it, rect) }) { placedRect = rect; break }
             }
             val pr = placedRect ?: continue
             placed.add(pr)
-            c.drawLine(l.x, l.y - r * 1.6f, l.x, pr.bottom + 1 * dp, thin)
-            c.drawText(name, pr.left + 2 * dp, pr.top + lineH * 0.85f, small)
-            c.drawText(info, pr.left + 2 * dp, pr.top + lineH * 1.85f, small)
+            c.drawLine(l.x, topY, l.x, pr.bottom + 1 * dp, thin)
+            c.drawText(l.name, pr.left + 2 * dp, pr.top + lineH * 0.85f, small)
+            c.drawText(l.info, pr.left + 2 * dp, pr.top + lineH * 1.85f, small)
             count++
         }
+        applyColor()
+    }
+
+    /** Rysuje znacznik typu obiektu; zwraca y górnej krawędzi znacznika. */
+    private fun drawGlyph(c: Canvas, l: Label, r: Float): Float {
+        val p = if (l.hidden) dashed else line
+        val x = l.x
+        val y = l.y
+        val yb = max(l.yBase, y + 2 * dp)
+        return when (l.glyph) {
+            null -> { // szczyt: odwrócony trójkąt
+                path.reset()
+                path.moveTo(x - r, y - r * 1.6f); path.lineTo(x + r, y - r * 1.6f); path.lineTo(x, y); path.close()
+                c.drawPath(path, p)
+                y - r * 1.6f
+            }
+            Glyph.TOWER -> {
+                c.drawLine(x, yb, x, y, thin)
+                c.drawRect(x - r * 0.6f, y - r * 1.2f, x + r * 0.6f, y, p)
+                y - r * 1.2f
+            }
+            Glyph.MAST -> {
+                c.drawLine(x, yb, x, y, p)
+                c.drawLine(x - r, y + r * 0.8f, x, y, thin); c.drawLine(x + r, y + r * 0.8f, x, y, thin)
+                c.drawCircle(x, y - r * 0.4f, r * 0.35f, fill)
+                y - r
+            }
+            Glyph.CHURCH -> {
+                c.drawLine(x, yb, x, y, thin)
+                c.drawLine(x, y, x, y - r * 1.8f, p)
+                c.drawLine(x - r * 0.6f, y - r * 1.25f, x + r * 0.6f, y - r * 1.25f, p)
+                y - r * 1.8f
+            }
+            Glyph.TURBINE -> {
+                c.drawLine(x, yb, x, y, thin)
+                for (k in 0 until 3) {
+                    val a = Math.toRadians(-90.0 + k * 120.0)
+                    c.drawLine(x, y, x + (cos(a) * r * 1.4).toFloat(), y + (sin(a) * r * 1.4).toFloat(), p)
+                }
+                y - r * 1.4f
+            }
+            Glyph.BLOCK -> {
+                val w = max(r * 0.8f, min(l.wPx, 40 * dp))
+                c.drawRect(x - w, y, x + w, max(yb, y + r), p)
+                y
+            }
+            Glyph.CROSS -> {
+                c.drawLine(x, yb, x, y - r, p)
+                c.drawLine(x - r * 0.6f, y - r * 0.4f, x + r * 0.6f, y - r * 0.4f, p)
+                y - r
+            }
+            Glyph.BRIDGE -> {
+                val w = max(r, l.wPx)
+                c.drawLine(x - w, y, x + w, y, p)
+                c.drawLine(x - w, y, x - w, y + r * 0.8f, thin); c.drawLine(x + w, y, x + w, y + r * 0.8f, thin)
+                y
+            }
+        }
+    }
+
+    /** Nazwy miejscowości przy horyzoncie (mniejsze, przygaszone). */
+    private fun drawPlaces(c: Canvas, pose: Pose, cam: CameraModel, s: SceneData) {
+        val half = cam.diagFovDeg / 2
+        val hd = pose.heading
+        val usableW = width - rightInset
+        val placed = ArrayList<RectF>()
+        val list = s.places.filter { it.visible || it.p.rank >= 4 }
+            .filter { abs(Geo.angleDiff(it.azimuth, hd)) < half }
+            .sortedWith(compareByDescending<PlaceObs> { it.p.rank }.thenBy { it.distance })
+            .take(14)
+        applyColor(160)
+        for (po in list) {
+            if (!cam.projectAzEl(pose, po.azimuth, po.elevation, tmp)) continue
+            val x = tmp[0].toFloat(); val y = tmp[1].toFloat() + small.textSize * 1.4f
+            if (x < 0 || x > usableW || y < 0 || y > height - 40 * dp) continue
+            val t = po.p.name + " " + fmtDist(po.distance)
+            val w = small.measureText(t)
+            val rect = RectF(x - w / 2, y - small.textSize, x + w / 2, y + 2 * dp)
+            if (placed.any { RectF.intersects(it, rect) }) continue
+            placed.add(rect)
+            c.drawLine(x, y - small.textSize - 1 * dp, x, y - small.textSize * 2.1f, thin)
+            c.drawText(t, x - w / 2, y, small)
+        }
+        applyColor()
+    }
+
+    /** Symbol Słońca ☉ – pomoc przy kalibracji na Słońce. */
+    private fun drawSun(c: Canvas, pose: Pose, cam: CameraModel, sun: DoubleArray?) {
+        sun ?: return
+        if (sun[1] < -1) return
+        if (!cam.projectAzEl(pose, sun[0], sun[1], tmp)) return
+        val x = tmp[0].toFloat(); val y = tmp[1].toFloat()
+        if (x < 0 || x > width || y < 0 || y > height) return
+        applyColor(220)
+        val r = 9f * dp
+        c.drawCircle(x, y, r, line)
+        c.drawCircle(x, y, 1.8f * dp, fill)
+        for (k in 0 until 8) {
+            val a = k * Math.PI / 4
+            c.drawLine(x + (cos(a) * r * 1.3).toFloat(), y + (sin(a) * r * 1.3).toFloat(),
+                x + (cos(a) * r * 1.8).toFloat(), y + (sin(a) * r * 1.8).toFloat(), thin)
+        }
+        c.drawText("SŁOŃCE", x + r * 2, y + 4 * dp, small)
         applyColor()
     }
 
@@ -287,7 +418,7 @@ class HudView @JvmOverloads constructor(
             val blink = (System.currentTimeMillis() / 500) % 2 == 0L
             val lock = if (t.confidence >= 0.7) "LOCK" else "TGT?"
             if (blink || t.confidence >= 0.7) c.drawText(lock, x + s + 4 * dp, y - s + small.textSize, small)
-            c.drawText(t.name.uppercase(Locale.forLanguageTag("pl")), x - s, y + s + small.textSize + 3 * dp, small)
+            c.drawText(t.name.uppercase(PL), x - s, y + s + small.textSize + 3 * dp, small)
         } else {
             // strzałka na krawędzi wskazująca kierunek do celu
             val d = Geo.dirFromAzEl(t.azimuth, t.elevation)
@@ -396,19 +527,30 @@ class HudView @JvmOverloads constructor(
     private fun drawTargetPanel(c: Canvas, t: TargetInfo?) {
         t ?: return
         val lines = ArrayList<String>()
-        lines.add("TGT ▸ " + t.name.uppercase(Locale.forLanguageTag("pl")))
-        lines.add(String.format(Locale.US, "WYS   %.0f m n.p.m.", t.height))
-        val range = if (!t.rangeMin.isNaN() && t.isPeak.not()) {
-            val hi = if (t.rangeMax.isInfinite()) "∞" else fmtDist(t.rangeMax)
-            String.format(Locale.US, "ODL   %s (%s–%s)", fmtDist(t.distance), fmtDist(t.rangeMin), hi)
-        } else String.format(Locale.US, "ODL   %s", fmtDist(t.distance))
-        lines.add(range)
+        lines.add("TGT ▸ " + t.name.uppercase(PL))
+        val typ = t.kindLabel + if (t.locality.isNotEmpty()) " · " + t.locality else ""
+        lines.add("TYP   $typ")
+        if (!t.structHeight.isNaN()) {
+            lines.add(String.format(Locale.US, "WYS   %.0f m%s · wierzch. %.0f m n.p.m.",
+                t.structHeight, if (t.heightEstimated) " (szac.)" else "", t.height))
+        } else if (!t.height.isNaN()) {
+            lines.add(String.format(Locale.US, "WYS   %.0f m n.p.m.", t.height))
+        }
+        if (!t.distance.isNaN()) {
+            val range = if (!t.rangeMin.isNaN() && !t.isPeak && !t.isStructure) {
+                val hi = if (t.rangeMax.isInfinite()) "∞" else fmtDist(t.rangeMax)
+                String.format(Locale.US, "ODL   %s (%s–%s)", fmtDist(t.distance), fmtDist(t.rangeMin), hi)
+            } else String.format(Locale.US, "ODL   %s", fmtDist(t.distance))
+            lines.add(range)
+        }
         lines.add(String.format(Locale.US, "AZ    %.1f°  EL %+.2f°", t.azimuth, t.elevation))
         if (!t.deltaH.isNaN()) lines.add(String.format(Locale.US, "ΔH    %+.0f m", t.deltaH))
-        lines.add("MGRS  " + t.mgrs)
-        lines.add("      " + Geo.formatLat(t.lat))
-        lines.add("      " + Geo.formatLon(t.lon))
-        if (t.isPeak) {
+        if (t.hasPosition) {
+            lines.add("MGRS  " + t.mgrs)
+            lines.add("      " + Geo.formatLat(t.lat) + "  " + Geo.formatLon(t.lon))
+            lines.add("ŹRÓDŁO " + t.source)
+        }
+        if (t.isPeak || t.isStructure) {
             val v = when (t.visibility) {
                 Visibility.VISIBLE -> String.format(Locale.US, "TAK (+%.2f°)", t.margin)
                 Visibility.MARGINAL -> String.format(Locale.US, "GRANICZNA (%.2f°)", t.margin)
@@ -416,19 +558,26 @@ class HudView @JvmOverloads constructor(
                 null -> "?"
             }
             lines.add("WIDOCZN. $v")
-            lines.add(String.format(Locale.US, "ODCH.  %.2f°", t.separation))
         }
         lines.add(String.format(Locale.US, "PEWNOŚĆ %d %%", (t.confidence * 100).roundToInt()))
-        t.runnerUp?.let { lines.add("ALT.  $it") }
+        for (a in t.alternatives) lines.add("ALT   $a")
+        if (t.corridor.isNotEmpty()) {
+            lines.add("KIERUNEK (miejscowości):")
+            // po 3 na linię
+            t.corridor.chunked(3).forEach { lines.add("  " + it.joinToString(" · ")) }
+        }
 
         val lh = small.textSize * 1.3f
-        val w = lines.maxOf { small.measureText(it) } + 12 * dp
+        val maxW = (width - rightInset) * 0.46f
+        val w = min(maxW, lines.maxOf { small.measureText(it) } + 12 * dp)
         val right = width - rightInset - 8 * dp
-        val top = 70f * dp
-        c.drawRect(right - w, top, right, top + lh * lines.size + 8 * dp, panelBg)
-        c.drawRect(right - w, top, right, top + lh * lines.size + 8 * dp, thin)
+        val top = 64f * dp
+        val bottom = min(height - 40f * dp, top + lh * lines.size + 8 * dp)
+        c.drawRect(right - w, top, right, bottom, panelBg)
+        c.drawRect(right - w, top, right, bottom, thin)
         var y = top + lh
         for ((i, s) in lines.withIndex()) {
+            if (y > bottom - 4 * dp) break
             c.drawText(s, right - w + 6 * dp, y, if (i == 0) text else small)
             y += lh
         }
@@ -482,6 +631,8 @@ class HudView @JvmOverloads constructor(
     }
 
     companion object {
+        private val PL: Locale = Locale.forLanguageTag("pl")
+
         fun fmtDist(m: Double): String = when {
             m.isNaN() -> "---"
             m < 1000 -> String.format(Locale.US, "%.0f m", m)

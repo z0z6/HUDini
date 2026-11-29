@@ -10,4 +10,6 @@ python test_terrain.py     # linia wzroku vs prosta w ECEF, dalmierz
 python test_calib.py       # autokalibracja na syntetycznym obrazie
 python test_calib_mc.py    # 14 losowych scen (statystyka błędu)
 python test_identify.py    # pewność identyfikacji
+python test_sun.py         # Słońce vs astropy (pip install astropy)
+python test_ident_flat.py  # obiekty w płaskim terenie
 ```

@@ -58,7 +58,11 @@ import pl.terrahud.camera.PoseMath
 import pl.terrahud.geo.Geo
 import pl.terrahud.geo.Mgrs
 import pl.terrahud.sensors.OrientationProvider
-import pl.terrahud.terrain.Identification
+import pl.terrahud.terrain.Candidate
+import pl.terrahud.terrain.Identification2
+import pl.terrahud.terrain.Identifier
+import pl.terrahud.geo.Sun
+import kotlin.math.roundToInt
 import pl.terrahud.terrain.TerrainHit
 import pl.terrahud.vision.AutoCalibrator
 import pl.terrahud.vision.CalibrationResult
@@ -75,7 +79,7 @@ import kotlin.math.sqrt
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class CalibKind { NONE, MANUAL, TARGET, AUTO }
+    private enum class CalibKind { NONE, MANUAL, TARGET, AUTO, SUN }
 
     private lateinit var previewView: PreviewView
     private lateinit var hud: HudView
@@ -87,6 +91,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMap: Button
     private lateinit var btnSettings: Button
     private lateinit var btnReset: Button
+    private lateinit var btnSun: Button
 
     private lateinit var orientation: OrientationProvider
     private lateinit var engine: SceneEngine
@@ -174,6 +179,7 @@ class MainActivity : AppCompatActivity() {
         btnMap = findViewById(R.id.btnMap)
         btnSettings = findViewById(R.id.btnSettings)
         btnReset = findViewById(R.id.btnReset)
+        btnSun = findViewById(R.id.btnSun)
 
         orientation = OrientationProvider(this) { onSensorUpdate() }
         engine = SceneEngine(this, lifecycleScope)
@@ -432,7 +438,8 @@ class MainActivity : AppCompatActivity() {
                 val ys = if (calibYawSigma.isFinite()) calibYawSigma else 0.3
                 max(0.2, sqrt(ys * ys + 0.1 * 0.1))
             }
-            CalibKind.TARGET -> 0.3
+            CalibKind.TARGET -> max(0.3, calibResidual)
+            CalibKind.SUN -> 0.25
             CalibKind.MANUAL -> 0.6
             CalibKind.NONE -> {
                 val h = orientation.headingAccuracyDeg
@@ -446,6 +453,13 @@ class MainActivity : AppCompatActivity() {
         val field = orientation.magFieldUT
         if (!gyro && !field.isNaN() && (field < 20 || field > 75)) s *= 2
         return s
+    }
+
+    /** Niepewność pochylenia (1σ) [deg]: akcelerometr ~1°, po kalibracji ~0.3°. */
+    private fun sigmaElDeg(): Double = when (calibKind) {
+        CalibKind.NONE -> 1.0
+        CalibKind.MANUAL -> 0.5
+        else -> 0.3
     }
 
     private fun onSensorUpdate() {
@@ -492,6 +506,7 @@ class MainActivity : AppCompatActivity() {
             CalibKind.NONE -> "BRAK"
             CalibKind.AUTO -> String.format(Locale.US, "AUTO (%.2f°)", calibResidual)
             CalibKind.TARGET -> "NA CEL"
+            CalibKind.SUN -> "SŁOŃCE"
             CalibKind.MANUAL -> "RĘCZNA"
         }
         lines.add(String.format(Locale.US, "KAL %s  σ ±%.1f°  KOR %+.1f/%+.1f/%+.1f", calTxt, sigma, yawOff, pitchOff, rollOff))
@@ -503,7 +518,7 @@ class MainActivity : AppCompatActivity() {
         if (!gyro && orientation.magAccuracy <= android.hardware.SensorManager.SENSOR_STATUS_ACCURACY_LOW &&
             calibKind == CalibKind.NONE) warnings.add("KALIBRUJ KOMPAS: RUCH ÓSEMKOWY")
         if (!gyro && !field.isNaN() && (field < 20 || field > 75)) warnings.add("ZAKŁÓCENIA MAGNETYCZNE")
-        if (calibKind == CalibKind.NONE && sc != null) warnings.add("BRAK KALIBRACJI – UŻYJ AUTO KAL LUB ZERUJ NA CEL")
+        if (calibKind == CalibKind.NONE && sc != null) warnings.add("BRAK KALIBRACJI – AUTO KAL, SŁOŃCE LUB ZERUJ NA WIEŻĘ")
         sceneError?.let { warnings.add("DANE: $it") }
 
         val msg = if (now < messageUntil) message else null
@@ -517,8 +532,23 @@ class MainActivity : AppCompatActivity() {
             showHidden = s?.showHidden ?: false,
             showUnnamed = s?.showUnnamed ?: false,
             maxLabels = s?.maxLabels ?: 30,
-            message = msg
+            message = msg,
+            showStructures = s?.showStructures ?: true,
+            showPlaces = s?.showPlaces ?: true,
+            sun = if (obsLat.isNaN()) null else sunCache(now)
         )
+    }
+
+    private var sunAt = 0L
+    private var sunPos: DoubleArray? = null
+
+    /** Pozycja Słońca odświeżana co 5 s (do symbolu ☉ w HUD). */
+    private fun sunCache(now: Long): DoubleArray? {
+        if (sunPos == null || now - sunAt > 5000) {
+            sunPos = Sun.position(now, obsLat, obsLon)
+            sunAt = now
+        }
+        return sunPos
     }
 
     private fun showMessage(m: String, ms: Long = 4000) {
@@ -544,6 +574,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         btnZero.setOnClickListener { zeroOnTarget() }
+        btnSun.setOnClickListener { sunCalibrate() }
         btnMode.setOnClickListener {
             val next = if (orientation.mode == OrientationProvider.Mode.MAG) OrientationProvider.Mode.GYRO else OrientationProvider.Mode.MAG
             orientation.setMode(next, displayRot)
@@ -631,71 +662,119 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val ae = Geo.azElFromDir(cam.unproject(pose, x, y))
-        val tolDeg = if (fromTap) Math.toDegrees(atan(22.0 * resources.displayMetrics.density / cam.f)) else 0.1
+        val tolDeg = if (fromTap) Math.toDegrees(atan(22.0 * resources.displayMetrics.density / cam.f)) else 0.05
         val gpsAcc = if (obsAcc.isNaN()) 10.0 else obsAcc
-        val id = sc.terrain.identify(ae[0], ae[1], sc.peaks, sigmaDeg(), gpsAcc, tolDeg)
+        val id = Identifier.identify(
+            sc.terrain, ae[0], ae[1], sc.peaks, sc.structures, sc.places,
+            sigmaDeg(), sigmaElDeg(), gpsAcc, tolDeg, sc.structRadius * 1.2
+        )
+        AppState.lastIdent = id
         val t = buildTarget(id, sc)
-        if (t == null) {
-            showMessage("W TYM KIERUNKU BRAK TERENU (NIEBO / POZA ZASIĘGIEM)")
-            return
-        }
         target = t
         AppState.target = t
-        btnZero.isEnabled = t.isPeak
+        btnZero.isEnabled = t.isPeak || t.isStructure
+        if (!t.hasPosition) showMessage("BRAK OBIEKTU I TERENU W OSI – POKAZUJĘ KIERUNEK I MIEJSCOWOŚCI")
     }
 
-    private fun buildTarget(id: Identification, sc: SceneData): TargetInfo? {
-        val p = id.peak
+    private fun buildTarget(id: Identification2, sc: SceneData): TargetInfo {
         val obsH = sc.frame.height
-        if (p != null) {
+        val chosen = id.best
+        val alternatives = id.candidates.filter { it !== chosen }.take(3).map { c ->
+            val loc = if (c.locality.isNotEmpty()) " · ${c.locality}" else ""
+            String.format(Locale.US, "%s%s %d%%", shortTitle(c), loc, (c.probability * 100).roundToInt())
+        }
+        val corridor = id.corridor.map { cp ->
+            (if (cp.likely) "*" else "") + cp.place.name + " " + HudView.fmtDist(cp.along)
+        }
+        if (chosen != null) {
+            val st = chosen.struct
+            val pk = chosen.peak
             return TargetInfo(
-                name = p.peak.name.ifEmpty { "SZCZYT bez nazwy" },
-                isPeak = true, peakId = p.peak.id,
-                lat = p.peak.lat, lon = p.peak.lon, height = p.height,
-                distance = p.distance, azimuth = p.azimuth, elevation = p.elevation,
-                confidence = id.confidence,
-                rangeMin = Double.NaN, rangeMax = Double.NaN,
-                margin = p.margin, visibility = p.visibility,
-                separation = id.separation,
-                runnerUp = id.runnerUp?.let { r -> "${r.peak.name.ifEmpty { "bez nazwy" }} (${HudView.fmtDist(r.distance)})" },
-                mgrs = Mgrs.format(p.peak.lat, p.peak.lon),
-                deltaH = p.height - obsH
+                name = chosen.title, kindLabel = chosen.kindLabel,
+                locality = chosen.locality.ifEmpty { id.nearestPlace },
+                isPeak = pk != null, isStructure = st != null,
+                objectId = st?.s?.id ?: pk?.peak?.id ?: -1L,
+                lat = chosen.lat, lon = chosen.lon, height = chosen.topH,
+                structHeight = chosen.structHeight, heightEstimated = chosen.heightEstimated,
+                distance = chosen.distance, azimuth = chosen.azimuth,
+                elevation = chosen.elevation, elTop = st?.elTop ?: pk?.elevation ?: chosen.elevation,
+                azHalf = st?.azHalf ?: 0.0,
+                confidence = chosen.probability, rangeMin = Double.NaN, rangeMax = Double.NaN,
+                margin = st?.margin ?: pk?.margin ?: Double.NaN,
+                visibility = st?.visibility ?: pk?.visibility,
+                separation = chosen.separation, alternatives = alternatives, corridor = corridor,
+                source = "OBIEKT", mgrs = Mgrs.format(chosen.lat, chosen.lon), deltaH = chosen.topH - obsH
             )
         }
-        val hit = id.hit ?: return null
-        // najbliższy znany szczyt w okolicy punktu trafienia
-        var nearName: String? = null
-        var nearD = Double.MAX_VALUE
-        val hf = pl.terrahud.geo.ObserverFrame(hit.lat, hit.lon, 0.0)
-        for (o in sc.peaks) {
-            if (o.peak.name.isEmpty()) continue
-            val d = hf.inverse(o.peak.lat, o.peak.lon)[0]
-            if (d < nearD) { nearD = d; nearName = o.peak.name }
+        val hit = id.hit
+        if (!id.estLat.isNaN()) {
+            // brak pewnego obiektu: najbardziej prawdopodobny punkt (teren lub kandydat)
+            val top = id.candidates.firstOrNull()
+            val fromCandidate = id.estSource == "PRAWDOPODOBNY OBIEKT" && top != null
+            val h = when {
+                fromCandidate -> top!!.topH
+                hit != null -> hit.height
+                else -> sc.terrain.elevationAt(id.estLat, id.estLon)
+            }
+            val title = when {
+                fromCandidate -> "? " + top!!.title
+                id.nearestPlace.isNotEmpty() -> "TEREN · okolice: ${id.nearestPlace}"
+                else -> "TEREN"
+            }
+            return TargetInfo(
+                name = title, kindLabel = if (fromCandidate) top!!.kindLabel else "Teren",
+                locality = if (fromCandidate) top!!.locality.ifEmpty { id.nearestPlace } else id.nearestPlace,
+                isPeak = false, isStructure = false, objectId = -1,
+                lat = id.estLat, lon = id.estLon, height = h,
+                structHeight = Double.NaN, heightEstimated = true,
+                distance = id.estDistance, azimuth = id.azimuth, elevation = id.elevation,
+                elTop = id.elevation, azHalf = 0.0,
+                confidence = if (fromCandidate) top!!.probability else terrainConfidence(id),
+                rangeMin = id.rangeMin, rangeMax = id.rangeMax,
+                margin = Double.NaN, visibility = null, separation = Double.NaN,
+                alternatives = alternatives, corridor = corridor, source = id.estSource,
+                mgrs = Mgrs.format(id.estLat, id.estLon), deltaH = h - obsH
+            )
         }
-        val name = if (nearName != null && nearD < 3000) "TEREN · ${HudView.fmtDist(nearD)} od $nearName" else "TEREN"
+        // tylko kierunek (np. obiekt spoza bazy ponad horyzontem)
         return TargetInfo(
-            name = name, isPeak = false, peakId = -1,
-            lat = hit.lat, lon = hit.lon, height = hit.height,
-            distance = hit.distance, azimuth = hit.azimuth, elevation = hit.elevation,
-            confidence = id.confidence, rangeMin = id.rangeMin, rangeMax = id.rangeMax,
-            margin = Double.NaN, visibility = null, separation = Double.NaN, runnerUp = null,
-            mgrs = Mgrs.format(hit.lat, hit.lon),
-            deltaH = hit.height - obsH
+            name = "KIERUNEK " + String.format(Locale.US, "%.1f°", id.azimuth), kindLabel = "Kierunek",
+            locality = "", isPeak = false, isStructure = false, objectId = -1,
+            lat = Double.NaN, lon = Double.NaN, height = Double.NaN, structHeight = Double.NaN,
+            heightEstimated = true, distance = Double.NaN, azimuth = id.azimuth, elevation = id.elevation,
+            elTop = id.elevation, azHalf = 0.0, confidence = 0.0, rangeMin = Double.NaN, rangeMax = Double.NaN,
+            margin = Double.NaN, visibility = null, separation = Double.NaN,
+            alternatives = alternatives, corridor = corridor, source = "KIERUNEK", mgrs = "---", deltaH = Double.NaN
         )
+    }
+
+    private fun shortTitle(c: Candidate): String =
+        if (c.title == c.kindLabel || c.title.startsWith(c.kindLabel)) c.title else "${c.kindLabel}: ${c.title}"
+
+    private fun terrainConfidence(id: Identification2): Double {
+        val h = id.hit ?: return 0.0
+        if (!id.rangeMax.isFinite()) return 0.1
+        return (1.0 - (id.rangeMax - id.rangeMin) / (2.0 * h.distance)).coerceIn(0.0, 1.0)
     }
 
     /** Po przebudowie sceny (zmiana pozycji) przelicz kierunek do celu. */
     private fun refreshTarget(sc: SceneData) {
         val t = target ?: return
-        val nt = if (t.isPeak) {
-            val p = sc.peaks.firstOrNull { it.peak.id == t.peakId }
-            if (p == null) t else t.copy(
-                distance = p.distance, azimuth = p.azimuth, elevation = p.elevation,
-                margin = p.margin, visibility = p.visibility, deltaH = p.height - sc.frame.height
-            )
-        } else {
-            val o = sc.frame.observe(t.lat, t.lon, t.height)
-            t.copy(distance = o.distance, azimuth = o.azimuth, elevation = o.elevation, deltaH = t.height - sc.frame.height)
+        val nt = when {
+            t.isPeak -> sc.peaks.firstOrNull { it.peak.id == t.objectId }?.let { p ->
+                t.copy(distance = p.distance, azimuth = p.azimuth, elevation = p.elevation, elTop = p.elevation,
+                    margin = p.margin, visibility = p.visibility, deltaH = p.height - sc.frame.height)
+            } ?: t
+            t.isStructure -> sc.structures.firstOrNull { it.s.id == t.objectId }?.let { o ->
+                t.copy(distance = o.distance, azimuth = o.azimuth, elevation = o.elTop, elTop = o.elTop,
+                    azHalf = o.azHalf, margin = o.margin, visibility = o.visibility, deltaH = o.topH - sc.frame.height)
+            } ?: t
+            t.hasPosition -> {
+                val o = sc.frame.observe(t.lat, t.lon, t.height)
+                t.copy(distance = o.distance, azimuth = o.azimuth, elevation = o.elevation, elTop = o.elevation,
+                    deltaH = t.height - sc.frame.height)
+            }
+            else -> t
         }
         target = nt
         AppState.target = nt
@@ -703,27 +782,65 @@ class MainActivity : AppCompatActivity() {
 
     // ================================================================ kalibracja
 
-    /** Wyrównanie do namierzonego szczytu: użytkownik celuje krzyżem dokładnie w wierzchołek. */
+    /**
+     * Wyrównanie do namierzonego obiektu: użytkownik nakłada krzyż dokładnie na wierzchołek
+     * (szczytu, wieży, komina, masztu, dzwonnicy…) i naciska ZERUJ.
+     */
     private fun zeroOnTarget() {
         val t = target
         val pose = currentPose()
-        if (t == null || !t.isPeak || pose == null) {
-            showMessage("NAMIERZ SZCZYT, NAŁÓŻ KRZYŻ NA WIERZCHOŁEK I NACIŚNIJ ZERUJ")
+        if (t == null || !(t.isPeak || t.isStructure) || pose == null) {
+            showMessage("NAMIERZ SZCZYT LUB WIEŻĘ, NAŁÓŻ KRZYŻ NA WIERZCHOŁEK I NACIŚNIJ ZERUJ")
+            return
+        }
+        if (t.kindLabel.startsWith("Most")) {
+            showMessage("MOST NIE NADAJE SIĘ DO ZEROWANIA – WYBIERZ WIEŻĘ, KOMIN LUB SZCZYT")
             return
         }
         val dYaw = Geo.angleDiff(t.azimuth, pose.heading)
-        val dPitch = t.elevation - pose.pitch
+        val dPitch = t.elTop - pose.pitch
         if (kotlin.math.abs(dYaw) > 25 || kotlin.math.abs(dPitch) > 10) {
-            showMessage("ZA DUŻA KOREKTA – CZY KRZYŻ JEST NA WŁAŚCIWYM SZCZYCIE?")
+            showMessage("ZA DUŻA KOREKTA – CZY KRZYŻ JEST NA WŁAŚCIWYM OBIEKCIE?")
+            return
+        }
+        yawOff += dYaw
+        // wysokość szacowana (brak tagu height) – pochylenia nie korygujemy
+        val pitchOk = !t.heightEstimated
+        if (pitchOk) pitchOff += dPitch
+        calibKind = CalibKind.TARGET
+        // obiekt szeroki kątowo (np. korpus kościoła) daje mniej dokładne zerowanie
+        calibResidual = max(0.15, t.azHalf * 0.7)
+        calibAt = System.currentTimeMillis()
+        maybeSwitchToGyro()
+        showMessage(String.format(Locale.US, "ZEROWANIE NA %s: ΔAZ %+.2f°%s", t.name.uppercase(Locale.forLanguageTag("pl")), dYaw,
+            if (pitchOk) String.format(Locale.US, " ΔEL %+.2f°", dPitch) else " (TYLKO KURS – WYSOKOŚĆ SZACOWANA)"), 6000)
+    }
+
+    /** Kalibracja na Słońce: krzyż na środek tarczy słonecznej, przycisk SŁOŃCE. */
+    private fun sunCalibrate() {
+        val pose = currentPose()
+        if (pose == null || obsLat.isNaN()) {
+            showMessage("KALIBRACJA NA SŁOŃCE WYMAGA POZYCJI GPS")
+            return
+        }
+        val sun = Sun.position(System.currentTimeMillis(), obsLat, obsLon)
+        if (sun[1] < 8.0) {
+            showMessage(String.format(Locale.US, "SŁOŃCE ZA NISKO (%.1f°) – POTRZEBA ≥ 8°", sun[1]))
+            return
+        }
+        val dYaw = Geo.angleDiff(sun[0], pose.heading)
+        val dPitch = sun[1] - pose.pitch
+        if (kotlin.math.abs(dYaw) > 30 || kotlin.math.abs(dPitch) > 12) {
+            showMessage("ZA DUŻA KOREKTA – NAŁÓŻ KRZYŻ NA ŚRODEK TARCZY SŁOŃCA (SYMBOL ☉ POKAZUJE PRZYBLIŻENIE)", 6000)
             return
         }
         yawOff += dYaw
         pitchOff += dPitch
-        calibKind = CalibKind.TARGET
-        calibResidual = 0.2
+        calibKind = CalibKind.SUN
+        calibResidual = 0.15
         calibAt = System.currentTimeMillis()
         maybeSwitchToGyro()
-        showMessage(String.format(Locale.US, "ZEROWANIE NA %s: ΔAZ %+.2f° ΔEL %+.2f°", t.name.uppercase(Locale.forLanguageTag("pl")), dYaw, dPitch))
+        showMessage(String.format(Locale.US, "KALIBRACJA NA SŁOŃCE: ΔAZ %+.2f° ΔEL %+.2f°", dYaw, dPitch), 6000)
     }
 
     private fun maybeSwitchToGyro() {

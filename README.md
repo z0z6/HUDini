@@ -1,6 +1,13 @@
-# TerraHUD – identyfikacja szczytów w widoku z aparatu (HUD)
+# TerraHUD – identyfikacja obiektów na horyzoncie w widoku z aparatu (HUD)
 
-Aplikacja na Androida, która nakłada na obraz z aparatu wojskowy HUD:
+Aplikacja na Androida, która identyfikuje to, co wskażesz celownikiem na horyzoncie:
+**obiekty architektoniczne** (kościoły, dzwonnice, wieże widokowe i telekomunikacyjne,
+maszty, kominy, wieże ciśnień, turbiny wiatrowe, mosty z nazwą rzeki, zamki, pałace,
+klasztory, latarnie, silosy…), **szczyty** i **teren**. Gdy obiektu nie da się
+rozpoznać, podaje najbardziej prawdopodobne współrzędne i **miejscowości leżące na linii
+celowania** (np. „Szelków 3,6 km · Orłowo 6,3 km · Sypniewo 11,2 km”).
+
+Na obraz z aparatu nakładany jest wojskowy HUD:
 taśmę kursu, drabinkę pochylenia, celownik, **linię terenu wyliczoną z modelu wysokości**,
 znaczniki szczytów z nazwami, wysokością i odległością, ramkę namierzonego celu,
 **dalmierz** (odległość, wysokość i współrzędne MGRS punktu w osi celownika)
@@ -58,6 +65,36 @@ oraz panel danych celu z szacowaną **pewnością identyfikacji**.
    żółte: graniczne, fioletowe: zasłonięte) i linią do celu. Przytrzymanie palca na mapie
    ustawia ręcznie pozycję obserwatora (np. gdy GPS jest słaby, a znasz miejsce).
 
+## 3a. Identyfikacja obiektów architektonicznych (np. dolina Narwi, Mazowsze)
+
+1. W płaskim terenie AUTO KAL nie ma grzbietów do dopasowania. Kalibruj więc:
+   * **SŁOŃCE**: nałóż krzyż na środek tarczy słonecznej (symbol ☉ w HUD pokazuje, gdzie
+     szukać) i naciśnij **SŁOŃCE**. Słońce musi być ≥ 8° nad horyzontem. Dokładność ~0,1–0,2°.
+     Nie patrz na Słońce bezpośrednio, tylko na ekran.
+   * albo **ZERUJ** na znany, smukły obiekt: wieżę, komin, maszt, dzwonnicę. Szeroki korpus
+     kościoła daje mniej dokładne zerowanie (aplikacja to uwzględnia w σ).
+2. Nakieruj krzyż na obiekt i naciśnij **CEL** (albo stuknij obiekt na ekranie).
+3. Panel pokaże: nazwę, typ, miejscowość, wysokość konstrukcji (z OSM lub szacowaną),
+   odległość, współrzędne/MGRS, widoczność, **pewność** i **alternatywy** z prawdopodobieństwem.
+   Poniżej znajdziesz miejscowości na linii celowania („*” oznacza najbardziej prawdopodobną).
+4. **MAPA** pokazuje korytarz celowania (kierunek ±2σ), cel na czerwono, alternatywy
+   na różowo, miejscowości w korytarzu na żółto/pomarańczowo i widoczne obiekty na turkusowo.
+
+**Jak liczona jest identyfikacja.** Każdy obiekt to obszar kątowy: szerokość bryły (dla mostu
+cała długość przęsła) × wysokość od widocznej podstawy do wierzchołka. Odchylenie celownika
+od tego obszaru ocenia rozkład normalny z osobną niepewnością w poziomie (kurs, GPS, wskazanie)
+i w pionie (pochylenie, niepewność wysokości obiektu). Wynik mnożą:
+* widoczność: linia wzroku nad terenem **i zasłanianie przez bliższe bryły**;
+* zgodność z dalmierzem: jeśli promień trafia w teren przed obiektem, obiekt nie jest widoczny;
+* „bliższa bryła w punkcie celowania”: dalsze obiekty za nią są mało prawdopodobne;
+* typ obiektu i jego rozmiar kątowy.
+
+Pewność jest **uczciwa**. Bez kalibracji dwa obiekty w tym samym kierunku dostaną np. 37% i 35%,
+a po kalibracji 80–95%.
+
+**Najbardziej prawdopodobne współrzędne:** obiekt (gdy pewność ≥ 50%), punkt trafienia w teren
+(gdy przedział odległości jest wąski), najbardziej prawdopodobny kandydat albo sam kierunek.
+
 ## 4. Skąd bierze się dokładność
 
 | Element | Rozwiązanie |
@@ -87,6 +124,10 @@ oraz panel danych celu z szacowaną **pewnością identyfikacji**.
   przy niebie zlewającym się ze śniegiem. Przy płaskim horyzoncie koryguje tylko pion.
 * Tag `ele` w OSM bywa nieobecny lub błędny. Wtedy używana jest wysokość z DEM.
 * Ekran zablokowany w poziomie (aparat po lewej stronie).
+* Obiekt musi być w OpenStreetMap. Brak tagu `height` oznacza wysokość szacowaną z typu,
+  co obniża pewność w pionie, ale nie wpływa na kierunek. Lasy i zwykła zabudowa nie są w modelu,
+  więc obiekt „widoczny” wg modelu może być w rzeczywistości zasłonięty drzewami.
+* Pierwsze pobranie obiektów i miejscowości (Overpass) dla 25 km trwa kilka–kilkanaście sekund.
 
 ## 6. Weryfikacja (wykonana przy tworzeniu)
 
@@ -100,13 +141,21 @@ Algorytmy przeniesiono 1:1 do Pythona i sprawdzono z niezależnymi bibliotekami:
   scen z błędem startowym do 9°: mediana błędu kursu po kalibracji **0,075°**, maks. 0,22°,
   100% wyników w granicy 2σ raportowanej niepewności.
 
-Test jednostkowy JVM z tymi wartościami referencyjnymi: `app/src/test/.../GeometryTest.kt`.
+* pozycja Słońca vs astropy: azymut < 0,011°, elewacja z refrakcją < 0,009° (Słońce ≥ 10°);
+* identyfikacja w płaskim terenie (scena typu dolina Narwi): kościół 79%, wieża ciśnień 95%,
+  turbina 78%, „Most na rzece Narew” 93%, kaplica schowana za kościołem uznana za zasłoniętą,
+  pusty horyzont bez fałszywego obiektu.
+
+Testy jednostkowe JVM z tymi wartościami referencyjnymi: `app/src/test/.../GeometryTest.kt`
+i `StructuresTest.kt`.
 
 ## 7. Struktura kodu
 
 ```
 geo/      Geo.kt (WGS84, ECEF/ENU, refrakcja), Mgrs.kt (UTM/MGRS)
-terrain/  Terrain.kt (kafle Terrarium, interpolacja), TerrainScene.kt (horyzont, widoczność, dalmierz, identyfikacja)
+terrain/  Terrain.kt (kafle Terrarium), TerrainScene.kt (horyzont, widoczność, dalmierz),
+          Structures.kt (typy obiektów, klasyfikacja tagów OSM), Identifier.kt (identyfikacja wielohipotezowa)
+geo/Sun.kt  pozycja Słońca (NOAA) + refrakcja
 camera/   CameraMath.kt (orientacja, model kamery otworkowej, FOV z Camera2)
 sensors/  OrientationProvider.kt (fuzja czujników, tryb MAG/GYRO)
 vision/   SkylineCalibration.kt (detekcja linii nieba DP + dopasowanie), FrameGrabber.kt (CameraX)
@@ -117,7 +166,7 @@ ui/       MainActivity (HUD + aparat), HudView (rysowanie), MapActivity (Google 
 
 ## 8. Źródła danych i licencje
 
-* Szczyty: © współtwórcy OpenStreetMap, licencja ODbL (Overpass API).
+* Szczyty, obiekty, mosty, rzeki, miejscowości: © współtwórcy OpenStreetMap, licencja ODbL (Overpass API).
 * Teren: Terrain Tiles (Mapzen, AWS Open Data). Źródła: SRTM, EU-DEM, ETOPO1 i inne;
   wymagana atrybucja.
 * Mapa: Google Maps SDK for Android (warunki Google Maps Platform).
