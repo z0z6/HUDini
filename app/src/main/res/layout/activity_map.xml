@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <androidx.fragment.app.FragmentContainerView
+        android:id="@+id/map"
+        android:name="com.google.android.gms.maps.SupportMapFragment"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="#B0000000"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="6dp">
+
+        <Button android:id="@+id/btnBack" style="@style/HudButton"
+            android:layout_width="wrap_content" android:text="@string/btn_back" />
+
+        <Button android:id="@+id/btnUseGps" style="@style/HudButton"
+            android:layout_width="wrap_content" android:layout_marginStart="6dp"
+            android:text="@string/btn_use_gps" />
+
+        <TextView
+            android:id="@+id/mapInfo"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:fontFamily="monospace"
+            android:textColor="@color/hud_green"
+            android:textSize="12sp" />
+    </LinearLayout>
+</FrameLayout>

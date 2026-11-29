@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory app:title="Dane terenu">
+        <ListPreference
+            app:key="radius_km"
+            app:title="Zasięg analizy"
+            app:entries="@array/radius_entries"
+            app:entryValues="@array/radius_values"
+            app:defaultValue="60"
+            app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:key="altitude_source"
+            app:title="Wysokość obserwatora"
+            app:entries="@array/altitude_entries"
+            app:entryValues="@array/altitude_values"
+            app:defaultValue="dem"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:key="eye_height"
+            app:title="Wysokość aparatu nad gruntem [m]"
+            app:defaultValue="1.6"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:key="refraction_k"
+            app:title="Współczynnik refrakcji k"
+            app:defaultValue="0.13"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:key="recalc_distance"
+            app:title="Przeliczaj scenę po przemieszczeniu o [m]"
+            app:defaultValue="150"
+            app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Kamera i kalibracja">
+        <EditTextPreference
+            app:key="fov_correction"
+            app:title="Korekta pola widzenia [%]"
+            app:summary="Dodatnia wartość zmniejsza pole widzenia (np. 1.5). Ustaw, jeśli odległe szczyty rozjeżdżają się na brzegach kadru."
+            app:defaultValue="0" />
+        <SwitchPreferenceCompat
+            app:key="auto_gyro"
+            app:title="Po kalibracji przełącz na żyroskop"
+            app:summary="Zalecane: kurs z żyroskopu jest stabilny i nie zależy od zakłóceń magnetycznych"
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Wyświetlanie">
+        <ListPreference
+            app:key="hud_color"
+            app:title="Kolor HUD"
+            app:entries="@array/color_entries"
+            app:entryValues="@array/color_values"
+            app:defaultValue="green"
+            app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:key="max_labels"
+            app:title="Maks. liczba opisów szczytów"
+            app:entries="@array/labels_entries"
+            app:entryValues="@array/labels_entries"
+            app:defaultValue="30"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:key="show_hidden"
+            app:title="Pokazuj szczyty zasłonięte"
+            app:defaultValue="false" />
+        <SwitchPreferenceCompat
+            app:key="show_unnamed"
+            app:title="Pokazuj szczyty bez nazwy"
+            app:defaultValue="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Pamięć">
+        <Preference
+            app:key="clear_cache"
+            app:title="Wyczyść pobrane kafle terenu" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Źródła danych">
+        <Preference
+            app:title="Licencje"
+            app:summary="Szczyty: © współtwórcy OpenStreetMap (ODbL). Teren: Terrain Tiles (Mapzen, AWS Open Data; SRTM, EU-DEM, ETOPO1 i inne). Mapa: Google Maps." />
+    </PreferenceCategory>
+</PreferenceScreen>

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TerraHUD</string>
+    <string name="settings_title">Ustawienia TerraHUD</string>
+
+    <string name="btn_target">CEL</string>
+    <string name="btn_zero">ZERUJ</string>
+    <string name="btn_auto">AUTO KAL</string>
+    <string name="btn_manual">KAL RĘCZ</string>
+    <string name="btn_mode_mag">MAG</string>
+    <string name="btn_reset">RESET</string>
+    <string name="btn_map">MAPA</string>
+    <string name="btn_settings">USTAW.</string>
+    <string name="btn_back">◄ HUD</string>
+    <string name="btn_use_gps">UŻYJ GPS</string>
+
+    <string name="map_hint">Przytrzymaj palec na mapie, aby ręcznie ustawić pozycję obserwatora.</string>
+    <string name="map_no_position">Brak pozycji – przytrzymaj palec na mapie, aby ją ustawić.</string>
+    <string name="map_observer">Obserwator</string>
+    <string name="map_set_position_title">Ustawić tu pozycję obserwatora?</string>
+    <string name="map_manual_set">Pozycja ręczna ustawiona – wróć do HUD.</string>
+    <string name="map_manual_active">Aktywna pozycja RĘCZNA (UŻYJ GPS, aby wrócić do GPS).</string>
+    <string name="map_gps_restored">Przywrócono pozycję z GPS.</string>
+    <string name="cache_cleared">Pamięć podręczna terenu wyczyszczona</string>
+</resources>
