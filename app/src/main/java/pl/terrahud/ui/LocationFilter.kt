@@ -16,6 +16,9 @@ class LocationFilter {
         val last = buf.lastOrNull()
         val acc = if (l.hasAccuracy()) l.accuracy.toDouble().coerceAtLeast(1.0) else 30.0
         if (last != null && last.distanceTo(l) > 15.0 + acc) buf.clear()
+        // powolny marsz: kolejne fixy są blisko siebie, ale średnia zostaje z tyłu (ważne przy triangulacji)
+        val first = buf.firstOrNull()
+        if (first != null && first.distanceTo(l) > 8.0 + acc) { while (buf.size > 3) buf.removeFirst() }
         if (l.hasSpeed() && l.speed > 1.0f) buf.clear()
         buf.addLast(l)
         while (buf.size > 30) buf.removeFirst()

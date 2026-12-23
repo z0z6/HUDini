@@ -112,13 +112,14 @@ class TerrainScene(
     fun elevationAt(lat: Double, lon: Double): Double = elev.elevation(lat, lon)
 
     /** Maksymalna pozorna elewacja terenu wzdłuż azymutu do odległości upTo [deg]. */
-    fun maskAngle(azDeg: Double, upTo: Double): Double {
+    fun maskAngle(azDeg: Double, upTo: Double, from: Double = 0.0): Double {
         val sa = sin(azDeg * Geo.DEG)
         val ca = cos(azDeg * Geo.DEG)
         val ll = DoubleArray(2)
         var maxA = -90.0
         for (j in dist.indices) {
             if (dist[j] >= upTo) break
+            if (dist[j] < from) continue
             val a = sampleAngle(sa, ca, j, ll)
             if (!a.isNaN() && a > maxA) maxA = a
         }

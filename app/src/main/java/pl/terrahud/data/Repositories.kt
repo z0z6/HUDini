@@ -30,7 +30,7 @@ object Http {
             .retryOnConnectionFailure(true)
             .build()
     }
-    const val USER_AGENT = "TerraHUD/1.0 (Android; peak identification)"
+    const val USER_AGENT = "TerraHUD/1.1 (Android; +https://github.com/z0z6/hudini)"
 }
 
 /**

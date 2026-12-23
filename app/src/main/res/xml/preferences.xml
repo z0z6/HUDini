@@ -33,6 +33,18 @@
             app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="Cele na horyzoncie i poniżej">
+        <SwitchPreferenceCompat
+            app:key="use_map"
+            app:title="Rozpoznawaj wszystko pod celownikiem (mapa OSM)"
+            app:summary="Budynki, miejscowości, jeziora, rzeki, lasy, drogi, POI. Pierwsze pobranie w nowym rejonie: kilka–kilkanaście MB"
+            app:defaultValue="true" />
+        <SwitchPreferenceCompat
+            app:key="live_ident"
+            app:title="Podpis na żywo pod krzyżem"
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="Obiekty architektoniczne i miejscowości">
         <ListPreference
             app:key="struct_radius_km"
@@ -96,12 +108,12 @@
     <PreferenceCategory app:title="Pamięć">
         <Preference
             app:key="clear_cache"
-            app:title="Wyczyść pobrane kafle terenu" />
+            app:title="Wyczyść pobrane kafle terenu i mapy" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Źródła danych">
         <Preference
             app:title="Licencje"
-            app:summary="Szczyty: © współtwórcy OpenStreetMap (ODbL). Teren: Terrain Tiles (Mapzen, AWS Open Data; SRTM, EU-DEM, ETOPO1 i inne). Mapa: Google Maps." />
+            app:summary="Szczyty, obiekty i mapa: © współtwórcy OpenStreetMap (ODbL). Kafle mapy: OpenFreeMap © OpenMapTiles. Teren: Terrain Tiles (Mapzen, AWS Open Data; SRTM, EU-DEM, ETOPO1 i inne). Mapa: Google Maps." />
     </PreferenceCategory>
 </PreferenceScreen>

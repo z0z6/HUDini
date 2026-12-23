@@ -82,7 +82,9 @@ data class Identification2(
     /** Miejscowość najbliższa szacowanemu punktowi. */
     val nearestPlace: String,
     val sigmaAz: Double,
-    val corridorLength: Double
+    val corridorLength: Double,
+    /** Suma wiarygodności (z hipotezą „nic z bazy”) – do łączenia z identyfikacją na mapie. */
+    val likelihoodSum: Double = 1.0
 )
 
 /**
@@ -127,7 +129,8 @@ object Identifier {
         val top = ground + s.height
         val elTop = f.apparentElevation(d, top)
         val elBase = f.apparentElevation(d, if (s.isBridge) ground - 3.0 else ground)
-        val mask = ts.maskAngle(az, d - max(30.0, d * 0.01))
+        // zaokrąglona w modelu krawędź pod stopami nie może zasłonić obiektu w dolinie
+        val mask = ts.maskAngle(az, d - max(30.0, d * 0.01), if (d > 400) AimFan.NEAR_SKIP else 0.0)
         val margin = elTop - mask
         val vis = when {
             margin >= 0.0 -> Visibility.VISIBLE
@@ -168,7 +171,7 @@ object Identifier {
         val g = ts.elevationAt(p.lat, p.lon)
         if (g.isNaN()) return null
         val el = ts.frame.apparentElevation(d, g + 8.0)
-        val mask = ts.maskAngle(inv[1], d - max(150.0, d * 0.03))
+        val mask = ts.maskAngle(inv[1], d - max(150.0, d * 0.03), if (d > 400) AimFan.NEAR_SKIP else 0.0)
         return PlaceObs(p, inv[1], d, el, el >= mask)
     }
 
@@ -183,13 +186,15 @@ object Identifier {
         sigmaEl: Double,
         gpsAccuracyM: Double,
         pointingTolDeg: Double,
-        maxRange: Double
+        maxRange: Double,
+        /** Wachlarz celowania (z budynkami i lasem); null = sam teren, pojedyncze promienie. */
+        fan: GroundSamples? = null
     ): Identification2 {
-        val hit = ts.raycast(azDeg, elDeg)
-        val near = if (hit != null) ts.raycast(azDeg, elDeg - sigmaEl) else null
-        val far = if (hit != null) ts.raycast(azDeg, elDeg + sigmaEl) else null
-        val rMin = if (hit == null) Double.NaN else min(near?.distance ?: hit.distance, hit.distance)
-        val rMax = if (hit == null) Double.NaN else max(far?.distance ?: Double.POSITIVE_INFINITY, hit.distance)
+        val hit = if (fan != null) fan.center else ts.raycast(azDeg, elDeg)
+        val near = if (hit != null && fan == null) ts.raycast(azDeg, elDeg - sigmaEl) else null
+        val far = if (hit != null && fan == null) ts.raycast(azDeg, elDeg + sigmaEl) else null
+        val rMin = if (hit == null) Double.NaN else if (fan != null) fan.distQuantile(0.1) else min(near?.distance ?: hit.distance, hit.distance)
+        val rMax = if (hit == null) Double.NaN else if (fan != null) (if (fan.sky > 0.1) Double.POSITIVE_INFINITY else fan.distQuantile(0.9)) else max(far?.distance ?: Double.POSITIVE_INFINITY, hit.distance)
         val cosEl = cos(elDeg * Geo.DEG)
         val tol2 = pointingTolDeg * pointingTolDeg
 
@@ -337,7 +342,7 @@ object Identifier {
             hit = hit, rangeMin = rMin, rangeMax = rMax,
             estLat = estLat, estLon = estLon, estDistance = estD, estSource = src,
             corridor = corridorTop, nearestPlace = nearest,
-            sigmaAz = sAzE, corridorLength = corridorLen
+            sigmaAz = sAzE, corridorLength = corridorLen, likelihoodSum = sum
         )
     }
 }

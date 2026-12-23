@@ -4,6 +4,9 @@
     <string name="settings_title">Ustawienia TerraHUD</string>
 
     <string name="btn_target">CEL</string>
+    <string name="btn_tri">TRIANG</string>
+    <string name="btn_tri_n">TRIANG %1$d</string>
+    <string name="btn_google">GOOGLE MAPS</string>
     <string name="btn_zero">ZERUJ</string>
     <string name="btn_auto">AUTO KAL</string>
     <string name="btn_sun">SŁOŃCE</string>
@@ -16,11 +19,14 @@
     <string name="btn_use_gps">UŻYJ GPS</string>
 
     <string name="map_hint">Przytrzymaj palec na mapie, aby ręcznie ustawić pozycję obserwatora.</string>
+    <string name="map_no_target">Najpierw wskaż cel w HUD (CEL lub TRIANG).</string>
+    <string name="map_sighting">Stanowisko namiaru</string>
+    <string name="no_maps_app">Brak aplikacji map i przeglądarki</string>
     <string name="map_no_position">Brak pozycji – przytrzymaj palec na mapie, aby ją ustawić.</string>
     <string name="map_observer">Obserwator</string>
     <string name="map_set_position_title">Ustawić tu pozycję obserwatora?</string>
     <string name="map_manual_set">Pozycja ręczna ustawiona – wróć do HUD.</string>
     <string name="map_manual_active">Aktywna pozycja RĘCZNA (UŻYJ GPS, aby wrócić do GPS).</string>
     <string name="map_gps_restored">Przywrócono pozycję z GPS.</string>
-    <string name="cache_cleared">Pamięć podręczna terenu wyczyszczona</string>
+    <string name="cache_cleared">Pamięć podręczna terenu i mapy wyczyszczona</string>
 </resources>

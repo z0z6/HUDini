@@ -1,6 +1,8 @@
 package pl.terrahud.app
 
+import pl.terrahud.terrain.Fix
 import pl.terrahud.terrain.Identification2
+import pl.terrahud.terrain.Sighting
 import pl.terrahud.terrain.Visibility
 
 /** Opis namierzonego celu (obiekt, szczyt, teren albo sam kierunek). */
@@ -45,7 +47,11 @@ data class TargetInfo(
     val source: String,
     val mgrs: String,
     /** Różnica wysokości cel – obserwator [m]. */
-    val deltaH: Double
+    val deltaH: Double,
+    /** Dodatkowe wiersze panelu: pokrycie, położenie względem miejscowości, stok, park… */
+    val details: List<String> = emptyList(),
+    /** Elipsa błędu z triangulacji. */
+    val fix: Fix? = null
 ) {
     val hasPosition: Boolean get() = !lat.isNaN() && !lon.isNaN()
 }
@@ -61,6 +67,8 @@ object AppState {
     @Volatile var target: TargetInfo? = null
     /** Ostatnie pełne wskazanie celownikiem (korytarz, kandydaci) – dla mapy. */
     @Volatile var lastIdent: Identification2? = null
+    /** Zapisane namiary triangulacji – dla mapy. */
+    @Volatile var sightings: List<Sighting> = emptyList()
 
     /** Ręcznie ustawiona pozycja obserwatora (z mapy) – [lat, lon] lub null = GPS. */
     @Volatile var manualLocation: DoubleArray? = null

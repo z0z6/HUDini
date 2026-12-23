@@ -25,6 +25,10 @@
             android:layout_width="wrap_content" android:layout_marginStart="6dp"
             android:text="@string/btn_use_gps" />
 
+        <Button android:id="@+id/btnGoogle" style="@style/HudButton"
+            android:layout_width="wrap_content" android:layout_marginStart="6dp"
+            android:text="@string/btn_google" />
+
         <TextView
             android:id="@+id/mapInfo"
             android:layout_width="0dp"

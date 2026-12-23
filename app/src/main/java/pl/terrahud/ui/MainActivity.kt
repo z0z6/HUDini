@@ -44,7 +44,11 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import pl.terrahud.R
 import pl.terrahud.app.AppState
 import pl.terrahud.app.SceneData
@@ -57,10 +61,24 @@ import pl.terrahud.camera.Pose
 import pl.terrahud.camera.PoseMath
 import pl.terrahud.geo.Geo
 import pl.terrahud.geo.Mgrs
+import pl.terrahud.geo.ObserverFrame
 import pl.terrahud.sensors.OrientationProvider
+import pl.terrahud.terrain.AimFan
 import pl.terrahud.terrain.Candidate
+import pl.terrahud.terrain.Fix
+import pl.terrahud.terrain.FixResult
+import pl.terrahud.terrain.GroundAnswer
+import pl.terrahud.terrain.GroundIdentifier
+import pl.terrahud.terrain.GroundSamples
 import pl.terrahud.terrain.Identification2
 import pl.terrahud.terrain.Identifier
+import pl.terrahud.terrain.PeakObs
+import pl.terrahud.terrain.Resolution
+import pl.terrahud.terrain.Sighting
+import pl.terrahud.terrain.StructObs
+import pl.terrahud.terrain.TargetResolver
+import pl.terrahud.terrain.TerrainScene
+import pl.terrahud.terrain.Triangulator
 import pl.terrahud.geo.Sun
 import kotlin.math.roundToInt
 import pl.terrahud.terrain.TerrainHit
@@ -92,6 +110,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSettings: Button
     private lateinit var btnReset: Button
     private lateinit var btnSun: Button
+    private lateinit var btnTri: Button
 
     private lateinit var orientation: OrientationProvider
     private lateinit var engine: SceneEngine
@@ -125,6 +144,17 @@ class MainActivity : AppCompatActivity() {
     private var lrf: TerrainHit? = null
     private var lrfMgrs: String? = null
     private var lastLrfAt = 0L
+    private var identJob: Job? = null
+
+    // --- podgląd na żywo: co jest teraz pod krzyżem ---
+    private var liveJob: Job? = null
+    private var liveText: String? = null
+    private var liveAt = 0L
+
+    // --- triangulacja ---
+    private val sightings = ArrayList<Sighting>()
+    /** Szacowana odległość celu z pierwszego namiaru [m] – do podpowiedzi, ile odejść. */
+    private var triRange = Double.NaN
 
     // --- lokalizacja ---
     private val locFilter = LocationFilter()
@@ -180,6 +210,7 @@ class MainActivity : AppCompatActivity() {
         btnSettings = findViewById(R.id.btnSettings)
         btnReset = findViewById(R.id.btnReset)
         btnSun = findViewById(R.id.btnSun)
+        btnTri = findViewById(R.id.btnTri)
 
         orientation = OrientationProvider(this) { onSensorUpdate() }
         engine = SceneEngine(this, lifecycleScope)
@@ -228,6 +259,7 @@ class MainActivity : AppCompatActivity() {
         } else if (!obsLat.isNaN()) {
             engine.update(obsLat, obsLon, gpsAltMsl, s)
         }
+        if (!obsLat.isNaN()) engine.updateMap(obsLat, obsLon, s)
     }
 
     override fun onPause() {
@@ -400,6 +432,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         engine.update(lat, lon, gpsAltMsl, s, force)
+        engine.updateMap(lat, lon, s)
     }
 
     private fun onSceneStatus(st: SceneStatus) {
@@ -467,10 +500,9 @@ class MainActivity : AppCompatActivity() {
         val sc = engine.scene
         val now = System.currentTimeMillis()
         if (pose != null) AppState.heading = pose.heading
-        if (pose != null && sc != null && now - lastLrfAt > 120) {
+        if (pose != null && sc != null && now - lastLrfAt > 250 && liveJob?.isActive != true) {
             lastLrfAt = now
-            lrf = sc.terrain.raycast(pose.heading, pose.pitch)
-            lrfMgrs = lrf?.let { Mgrs.format(it.lat, it.lon) }
+            updateLive(pose, sc, now)
         }
         hud.frame = buildFrame(pose, sc)
         hud.invalidate()
@@ -494,6 +526,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (sc != null) {
             lines.add(String.format(Locale.US, "ALT %.0f m (%s)  TEREN %.0f m", sc.frame.height, sc.altitudeSource, sc.groundElevation))
+            engine.mapStatus?.let { lines.add(it) }
         }
         val gyro = orientation.mode == OrientationProvider.Mode.GYRO
         val field = orientation.magFieldUT
@@ -535,7 +568,9 @@ class MainActivity : AppCompatActivity() {
             message = msg,
             showStructures = s?.showStructures ?: true,
             showPlaces = s?.showPlaces ?: true,
-            sun = if (obsLat.isNaN()) null else sunCache(now)
+            sun = if (obsLat.isNaN()) null else sunCache(now),
+            live = if (now - liveAt < 2500) liveText else null,
+            triangulation = triStatus()
         )
     }
 
@@ -575,6 +610,12 @@ class MainActivity : AppCompatActivity() {
         }
         btnZero.setOnClickListener { zeroOnTarget() }
         btnSun.setOnClickListener { sunCalibrate() }
+        btnTri.setOnClickListener { addSighting() }
+        btnTri.setOnLongClickListener {
+            clearSightings()
+            showMessage("NAMIARY TRIANGULACJI USUNIĘTE")
+            true
+        }
         btnMode.setOnClickListener {
             val next = if (orientation.mode == OrientationProvider.Mode.MAG) OrientationProvider.Mode.GYRO else OrientationProvider.Mode.MAG
             orientation.setMode(next, displayRot)
@@ -593,6 +634,7 @@ class MainActivity : AppCompatActivity() {
             showMessage("KALIBRACJA WYZEROWANA")
         }
         btnReset.setOnLongClickListener {
+            identJob?.cancel()
             target = null
             AppState.target = null
             showMessage("CEL ZWOLNIONY")
@@ -621,11 +663,14 @@ class MainActivity : AppCompatActivity() {
             override fun onDown(e: MotionEvent): Boolean = true
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                if (!manualCalib) identifyAt(e.x.toDouble(), e.y.toDouble(), fromTap = true)
+                val t = target
+                if (t != null && t.hasPosition && hud.panelRect.contains(e.x, e.y)) openInGoogleMaps(this@MainActivity, t.lat, t.lon)
+                else if (!manualCalib) identifyAt(e.x.toDouble(), e.y.toDouble(), fromTap = true)
                 return true
             }
 
             override fun onLongPress(e: MotionEvent) {
+                identJob?.cancel()
                 target = null
                 AppState.target = null
                 showMessage("CEL ZWOLNIONY")
@@ -663,17 +708,274 @@ class MainActivity : AppCompatActivity() {
         }
         val ae = Geo.azElFromDir(cam.unproject(pose, x, y))
         val tolDeg = if (fromTap) Math.toDegrees(atan(22.0 * resources.displayMetrics.density / cam.f)) else 0.05
-        val gpsAcc = if (obsAcc.isNaN()) 10.0 else obsAcc
+        val v = viewpoint(sc)
+        val sAz = sigmaDeg()
+        val sEl = sigmaElDeg()
+        val useMap = settings?.useMap ?: true
+        identJob?.cancel()
+        identJob = lifecycleScope.launch {
+            val first = withContext(Dispatchers.Default) { analyze(sc, v, ae[0], ae[1], sAz, sEl, tolDeg) }
+            showTarget(first)
+            if (!first.t.hasPosition) showMessage("BRAK OBIEKTU I TERENU W OSI – POKAZUJĘ KIERUNEK I MIEJSCOWOŚCI")
+            // dociągnij dokładną mapę wskazanego miejsca (budynki, POI) i policz jeszcze raz
+            val fan = first.fan
+            if (useMap && fan != null && fan.n > 0) {
+                if (refine(fan)) showTarget(withContext(Dispatchers.Default) { analyze(sc, v, ae[0], ae[1], sAz, sEl, tolDeg) })
+            }
+        }
+    }
+
+    /** Dociąga dokładną mapę miejsca; true, gdy doszły nowe kafle (także przy przerwaniu po czasie). */
+    private suspend fun refine(g: GroundSamples): Boolean {
+        val before = engine.map.keys().size
+        return withTimeoutOrNull(12_000) { engine.focusMap(g) } ?: (engine.map.keys().size != before)
+    }
+
+    /** Stanowisko w chwili pomiaru: dla bliskich celów liczy się każdy metr, nie pozycja sprzed 100 m. */
+    private class Viewpoint(val frame: ObserverFrame, val terrain: TerrainScene, val moved: Boolean, val gpsAcc: Double)
+
+    private fun viewpoint(sc: SceneData): Viewpoint {
+        val acc = if (obsAcc.isNaN()) 10.0 else obsAcc
+        if (obsLat.isNaN() || SceneEngine.distance(obsLat, obsLon, sc.frame.lat, sc.frame.lon) < 5)
+            return Viewpoint(sc.frame, sc.terrain, false, acc)
+        val g = sc.elev.elevation(obsLat, obsLon)
+        // ta sama wysokość nad gruntem co w scenie (oczy, wieża widokowa, wysokość z GPS)
+        val above = if (sc.groundElevation.isNaN()) 1.6 else sc.frame.height - sc.groundElevation
+        val h = if (g.isNaN()) sc.frame.height else g + above
+        val f = ObserverFrame(obsLat, obsLon, h, sc.frame.refractionK)
+        return Viewpoint(f, TerrainScene(f, sc.elev, sc.terrain.maxDist), true, acc)
+    }
+
+    private class Analysis(val t: TargetInfo, val id: Identification2?, val fan: GroundSamples?)
+
+    private fun showTarget(a: Analysis) {
+        a.id?.let { AppState.lastIdent = it }
+        target = a.t
+        AppState.target = a.t
+        btnZero.isEnabled = a.t.isPeak || a.t.isStructure
+        hud.invalidate()
+    }
+
+    /** Pełna identyfikacja (wątek w tle): szczyty i wieże + mapa pod celownikiem. */
+    private fun analyze(sc: SceneData, v: Viewpoint, az: Double, el: Double, sAz: Double, sEl: Double, tol: Double): Analysis {
+        val useMap = settings?.useMap ?: true
+        var peaks: List<PeakObs> = sc.peaks
+        var structs: List<StructObs> = sc.structures
+        if (v.moved) {
+            // po przejściu kilkudziesięciu metrów bliskie obiekty są w innym kierunku
+            val lim = 25.0 + 2 * sAz
+            peaks = sc.peaks.filter { kotlin.math.abs(Geo.angleDiff(it.azimuth, az)) < lim }.mapNotNull { v.terrain.observePeak(it.peak) }
+            structs = Identifier.applyOcclusion(sc.structures.filter { kotlin.math.abs(Geo.angleDiff(it.azimuth, az)) < lim || it.distance < 1000 }
+                .mapNotNull { Identifier.observeStructure(v.terrain, it.s, sc.structRadius) })
+        }
+        fun fan(d: Double): GroundSamples {
+            val gps = if (d.isNaN()) 0.0 else Math.toDegrees(atan(v.gpsAcc / max(d, 50.0)))
+            return AimFan.cast(v.frame, sc.elev, if (useMap) engine.map else null, az, el,
+                sqrt(sAz * sAz + tol * tol + gps * gps), sqrt(sEl * sEl + tol * tol), v.terrain.maxDist)
+        }
+        // błąd GPS w stopniach zależy od odległości, więc druga runda zna już odległość
+        var g = fan(Double.NaN)
+        val d0 = g.distQuantile(0.5)
+        if (!d0.isNaN() && Math.toDegrees(atan(v.gpsAcc / max(d0, 50.0))) > 0.3 * sAz) g = fan(d0)
+        val ground = GroundIdentifier.identify(g, v.frame, sc.elev, if (useMap) engine.map else null, engine.allPlaces(), sc.peaks, engine.landmarks)
         val id = Identifier.identify(
-            sc.terrain, ae[0], ae[1], sc.peaks, sc.structures, sc.places,
-            sigmaDeg(), sigmaElDeg(), gpsAcc, tolDeg, sc.structRadius * 1.2
+            v.terrain, az, el, peaks, structs, sc.places, sAz, sEl, v.gpsAcc, tol, sc.structRadius * 1.2, g
         )
-        AppState.lastIdent = id
-        val t = buildTarget(id, sc)
-        target = t
-        AppState.target = t
-        btnZero.isEnabled = t.isPeak || t.isStructure
-        if (!t.hasPosition) showMessage("BRAK OBIEKTU I TERENU W OSI – POKAZUJĘ KIERUNEK I MIEJSCOWOŚCI")
+        val r = TargetResolver.resolve(id, ground, sqrt(sAz * sAz + tol * tol), sqrt(sEl * sEl + tol * tol))
+        return Analysis(targetFrom(r, id, sc, v.frame), id, g)
+    }
+
+    private fun targetFrom(r: Resolution, id: Identification2, sc: SceneData, f: ObserverFrame): TargetInfo {
+        val g = r.ground
+        val details = ArrayList(if (g == null) emptyList() else groundDetails(g))
+        val unsure = id.hit != null && (id.rangeMax.isInfinite() || id.rangeMax - id.rangeMin > 0.6 * id.hit.distance)
+        // celownik częściej mija ziemię, niż w nią trafia (np. las na płaskim horyzoncie): uczciwiej podać kierunek
+        if (g == null || !r.useGround || g.sky >= 0.5) {
+            val c = r.best?.tall
+            val base = buildTarget(if (c == null) id.copy(best = null) else id.copy(best = c.copy(probability = r.best!!.probability)), sc)
+            if (c == null) details.add(TRI_HINT)
+            return base.copy(details = details, alternatives = optionTexts(r, c?.title))
+        }
+        if (unsure) details.add(TRI_HINT)
+        return groundTarget(g, r, f, g.confidence * r.groundShare, "MAPA OSM + TEREN", id.azimuth, id.elevation)
+            .copy(details = details, corridor = id.corridor.map { cp -> (if (cp.likely) "*" else "") + cp.place.name + " " + HudView.fmtDist(cp.along) })
+    }
+
+    private fun groundTarget(g: GroundAnswer, r: Resolution, f: ObserverFrame, conf: Double, source: String, az: Double, el: Double): TargetInfo {
+        val isObj = g.level == pl.terrahud.terrain.GroundLevel.OBJECT
+        val top = g.candidates.firstOrNull()
+        val hObj = if (isObj && top != null) top.height else Double.NaN
+        val o = f.observe(g.lat, g.lon, if (g.h.isNaN()) f.height else g.h + (if (hObj.isNaN()) 0.0 else hObj / 2))
+        return TargetInfo(
+            name = g.title, kindLabel = g.kindLabel, locality = if (g.title.contains(g.place)) "" else g.place,
+            isPeak = false, isStructure = false, objectId = -1,
+            lat = g.lat, lon = g.lon, height = g.h, structHeight = Double.NaN, heightEstimated = true,
+            distance = g.distance,
+            // ramka zostaje tam, gdzie wskazał użytkownik; na obiekt przeskakuje tylko przy pewnym trafieniu
+            azimuth = if (isObj) o.azimuth else az, elevation = if (isObj) o.elevation else el,
+            elTop = if (isObj) o.elevation else el, azHalf = 0.0, confidence = conf,
+            rangeMin = g.distMin, rangeMax = if (g.sky > 0.1) Double.POSITIVE_INFINITY else g.distMax,
+            margin = Double.NaN, visibility = null, separation = Double.NaN,
+            alternatives = optionTexts(r, g.title), corridor = emptyList(), source = source,
+            mgrs = Mgrs.format(g.lat, g.lon), deltaH = g.h - f.height, details = groundDetails(g)
+        )
+    }
+
+    private fun optionTexts(r: Resolution, skip: String?): List<String> = r.options
+        .filter { it.title != skip && it.probability >= 0.03 }.take(4)
+        .map { o ->
+            val d = o.tall?.distance ?: o.ground?.distance ?: Double.NaN
+            val t = if (o.title.startsWith(o.kindLabel) || o.kindLabel == "Pokrycie terenu") o.title else "${o.kindLabel}: ${o.title}"
+            String.format(Locale.US, "%s %s %d%%", t, HudView.fmtDist(d), (o.probability * 100).roundToInt())
+        }
+
+    private fun groundDetails(g: GroundAnswer): List<String> {
+        val l = ArrayList<String>()
+        if (g.placeText.isNotEmpty()) l.add("GDZIE " + g.placeText)
+        if (g.coverText.isNotEmpty()) l.add("TEREN " + g.coverText)
+        if (g.slopeOf.isNotEmpty()) l.add("STOK  " + g.slopeOf)
+        if (g.region.isNotEmpty()) l.add("OBSZAR " + g.region)
+        return l
+    }
+
+    /** Podgląd na żywo pod krzyżem i dalmierz – mały wachlarz, w tle. */
+    private fun updateLive(pose: Pose, sc: SceneData, now: Long) {
+        val v = viewpoint(sc)
+        val az = pose.heading
+        val el = pose.pitch
+        val sAz = sigmaDeg()
+        val sEl = sigmaElDeg()
+        val s = settings
+        val map = if (s?.useMap != false) engine.map else null
+        // dalmierz działa zawsze; nazwa tylko, gdy obraz nie ucieka
+        val named = s?.liveIdent != false && orientation.angularSpeed < 20
+        liveJob = lifecycleScope.launch {
+            val r = withContext(Dispatchers.Default) {
+                val g = if (named) AimFan.cast(v.frame, sc.elev, map, az, el, sAz, sEl, v.terrain.maxDist, 9, 13)
+                else AimFan.cast(v.frame, sc.elev, map, az, el, sAz, sEl, v.terrain.maxDist, 1, 1, 0.0)
+                val a = if (named) GroundIdentifier.identify(g, v.frame, sc.elev, map, engine.allPlaces(), sc.peaks, engine.landmarks) else null
+                g.center to a
+            }
+            lrf = r.first
+            lrfMgrs = r.first?.let { Mgrs.format(it.lat, it.lon) }
+            val a = r.second
+            if (a != null && a.sky < 0.5) {
+                val where = if (a.placeText.isEmpty() || a.title.contains(a.placeText)) "" else " · " + a.placeText
+                val far = if (a.sky > 0.1) " lub dalej" else "–" + HudView.fmtDist(a.distMax)
+                liveText = a.title + where + " · " + HudView.fmtDist(a.distMin) + far
+                liveAt = System.currentTimeMillis()
+            } else if (named) liveText = null
+        }
+    }
+
+    // ================================================================ triangulacja
+
+    /** Zapisz namiar na cel pod krzyżem. Od drugiego namiaru liczony jest punkt przecięcia. */
+    private fun addSighting() {
+        val sc = engine.scene
+        val pose = currentPose()
+        if (sc == null || pose == null || obsLat.isNaN()) {
+            showMessage("TRIANGULACJA WYMAGA POZYCJI GPS I GOTOWEJ SCENY")
+            return
+        }
+        val v = viewpoint(sc)
+        val last = sightings.lastOrNull()
+        val moved = if (last == null) 0.0 else SceneEngine.distance(last.lat, last.lon, obsLat, obsLon)
+        if (last != null && moved < max(8.0, 1.5 * v.gpsAcc)) {
+            showMessage(String.format(Locale.US, "TO SAMO MIEJSCE (%.0f m) – ODEJDŹ W BOK I NAMIERZ TEN SAM CEL. PRZYTRZYMAJ TRIANG, ABY ZACZĄĆ OD NOWA", moved), 6000)
+            return
+        }
+        val sEl = sigmaElDeg()
+        val onGround = pose.pitch < sc.skyline.angleAt(pose.heading) - 2 * sEl && lrf != null
+        sightings.add(Sighting(obsLat, obsLon, v.frame.height, v.gpsAcc, pose.heading, pose.pitch, sigmaDeg(), sEl, onGround))
+        if (sightings.size > 8) sightings.removeAt(0)
+        AppState.sightings = sightings.toList()
+        btnTri.text = getString(R.string.btn_tri_n, sightings.size)
+        btnTri.isSelected = true
+        if (sightings.size == 1) {
+            triRange = lrf?.distance ?: target?.distance ?: Double.NaN
+            showMessage("NAMIAR 1 ZAPISANY. ODEJDŹ W BOK, NAŁÓŻ KRZYŻ NA TEN SAM CEL I NACIŚNIJ TRIANG", 7000)
+            return
+        }
+        when (val r = Triangulator.solveRobust(sightings, sc.elev)) {
+            is FixResult.Fail -> showMessage("TRIANGULACJA: " + r.reason.uppercase(PL), 7000)
+            is FixResult.Ok -> showFix(r.fix, sc, v)
+        }
+    }
+
+    private fun showFix(fix: Fix, sc: SceneData, v: Viewpoint) {
+        triRange = v.frame.inverse(fix.lat, fix.lon)[0]
+        val useMap = settings?.useMap ?: true
+        identJob?.cancel()
+        identJob = lifecycleScope.launch {
+            val g = withContext(Dispatchers.Default) {
+                AimFan.around(v.frame, sc.elev, fix.lat, fix.lon, max(fix.sigmaMajor, 5.0), max(fix.sigmaMinor, 5.0), fix.axisAz)
+            }
+            val t = withContext(Dispatchers.Default) { fixTarget(fix, g, sc, v) }
+            showTarget(Analysis(t, null, null))
+            showMessage(
+                if (fix.misfit > 2.5) "NAMIARY DO SIEBIE NIE PASUJĄ – CZY WSZYSTKIE SĄ NA TEN SAM CEL?"
+                else String.format(Locale.US, "TRIANGULACJA: %s ± %.0f m (KĄT %.0f°)", HudView.fmtDist(t.distance), fix.sigmaMajor, fix.crossing), 7000)
+            if (useMap && refine(g)) showTarget(Analysis(withContext(Dispatchers.Default) { fixTarget(fix, g, sc, v) }, null, null))
+        }
+    }
+
+    private fun fixTarget(fix: Fix, g: GroundSamples, sc: SceneData, v: Viewpoint): TargetInfo {
+        val f = v.frame
+        val inv = f.inverse(fix.lat, fix.lon)
+        val gh = sc.elev.elevation(fix.lat, fix.lon)
+        val el = f.apparentElevation(inv[0], fix.height)
+        val src = "TRIANGULACJA ${fix.count}×"
+        val rMin = max(0.0, inv[0] - 1.28 * fix.sigmaMajor)
+        val rMax = inv[0] + 1.28 * fix.sigmaMajor
+        val extra = ArrayList<String>()
+        extra.add(String.format(Locale.US, "BŁĄD  ±%.0f m wzdłuż, ±%.0f m w poprzek", fix.sigmaMajor, fix.sigmaMinor))
+        if (!gh.isNaN()) {
+            val above = fix.height - gh
+            if (above > 2 * fix.heightSigma + 5) extra.add(String.format(Locale.US, "WSKAZANY PUNKT %.0f m nad gruntem (±%.0f)", above, fix.heightSigma))
+        }
+        val ans = GroundIdentifier.identify(g, f, sc.elev, if (settings?.useMap != false) engine.map else null, engine.allPlaces(), sc.peaks, engine.landmarks)
+        if (ans == null) return TargetInfo(
+            name = "PUNKT Z TRIANGULACJI", kindLabel = "Punkt", locality = "", isPeak = false, isStructure = false, objectId = -1,
+            lat = fix.lat, lon = fix.lon, height = fix.height, structHeight = Double.NaN, heightEstimated = true,
+            distance = inv[0], azimuth = inv[1], elevation = el, elTop = el, azHalf = 0.0, confidence = 0.0,
+            rangeMin = rMin, rangeMax = rMax, margin = Double.NaN, visibility = null, separation = Double.NaN,
+            alternatives = emptyList(), corridor = emptyList(), source = src, mgrs = Mgrs.format(fix.lat, fix.lon),
+            deltaH = fix.height - f.height, details = extra, fix = fix)
+        val r = TargetResolver.resolveFix(fix, ans, sc.structures, sc.peaks, if (gh.isNaN()) fix.height else gh)
+        val c = r.best?.tall
+        if (c == null) return groundTarget(ans, r, f, ans.confidence * r.groundShare, src, inv[1], el)
+            .copy(rangeMin = rMin, rangeMax = rMax, details = extra + groundDetails(ans), fix = fix)
+        val o = f.observe(c.lat, c.lon, c.topH)
+        return TargetInfo(
+            name = c.title, kindLabel = c.kindLabel, locality = c.locality.ifEmpty { ans.place },
+            isPeak = c.peak != null, isStructure = c.struct != null, objectId = c.struct?.s?.id ?: c.peak?.peak?.id ?: -1L,
+            lat = c.lat, lon = c.lon, height = c.topH, structHeight = c.structHeight, heightEstimated = c.heightEstimated,
+            distance = o.distance, azimuth = o.azimuth, elevation = o.elevation, elTop = o.elevation, azHalf = c.struct?.azHalf ?: 0.0,
+            confidence = r.best!!.probability, rangeMin = rMin, rangeMax = rMax,
+            margin = c.struct?.margin ?: c.peak?.margin ?: Double.NaN, visibility = c.struct?.visibility ?: c.peak?.visibility,
+            separation = Double.NaN, alternatives = optionTexts(r, c.title), corridor = emptyList(), source = src,
+            mgrs = Mgrs.format(c.lat, c.lon), deltaH = c.topH - f.height, details = extra + groundDetails(ans), fix = fix)
+    }
+
+    private fun clearSightings() {
+        sightings.clear()
+        triRange = Double.NaN
+        AppState.sightings = emptyList()
+        btnTri.text = getString(R.string.btn_tri)
+        btnTri.isSelected = false
+    }
+
+    /** Podpowiedź na ekranie: ile już odszedłeś w bok i ile potrzeba. */
+    private fun triStatus(): String? {
+        val s = sightings.lastOrNull() ?: return null
+        if (obsLat.isNaN()) return null
+        val inv = ObserverFrame(s.lat, s.lon, 0.0).inverse(obsLat, obsLon)
+        val side = kotlin.math.abs(inv[0] * kotlin.math.sin((inv[1] - s.azimuth) * Geo.DEG))
+        val d = if (triRange.isNaN()) 2000.0 else triRange
+        val need = Triangulator.baselineFor(d, max(s.sigmaAz, sigmaDeg()), 0.15)
+        return String.format(Locale.US, "TRIANG: NAMIARY %d · W BOK %.0f m / ZALECANE %.0f m%s", sightings.size, side, need,
+            if (side >= need) " – NAMIERZ CEL I NACIŚNIJ TRIANG" else "")
     }
 
     private fun buildTarget(id: Identification2, sc: SceneData): TargetInfo {
@@ -977,5 +1279,20 @@ class MainActivity : AppCompatActivity() {
                 calibResidual, calibYawSigma, autoResults.size)
             else "PŁASKI HORYZONT: SKORYGOWANO TYLKO PION. UŻYJ ZERUJ NA CEL", 6000
         )
+    }
+
+    companion object {
+        private val PL: Locale = Locale.forLanguageTag("pl")
+        private const val TRI_HINT = "▸ ODLEGŁOŚĆ NIEPEWNA: UŻYJ TRIANG"
+
+        /** Pinezka w Google Maps (aplikacja albo przeglądarka) – bez klucza API. */
+        fun openInGoogleMaps(ctx: android.content.Context, lat: Double, lon: Double) {
+            val url = String.format(Locale.US, "https://www.google.com/maps/search/?api=1&query=%.6f,%.6f", lat, lon)
+            try {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+            } catch (_: android.content.ActivityNotFoundException) {
+                android.widget.Toast.makeText(ctx, R.string.no_maps_app, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
     }
 }

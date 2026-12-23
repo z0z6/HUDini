@@ -26,6 +26,7 @@
         android:orientation="vertical">
 
         <Button android:id="@+id/btnTarget" style="@style/HudButton" android:text="@string/btn_target" />
+        <Button android:id="@+id/btnTri" style="@style/HudButton" android:text="@string/btn_tri" />
         <Button android:id="@+id/btnZero" style="@style/HudButton" android:text="@string/btn_zero" />
         <Button android:id="@+id/btnAuto" style="@style/HudButton" android:text="@string/btn_auto" />
         <Button android:id="@+id/btnSun" style="@style/HudButton" android:text="@string/btn_sun" />

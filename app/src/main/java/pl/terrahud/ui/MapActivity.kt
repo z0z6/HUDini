@@ -44,6 +44,11 @@ class MapActivity : AppCompatActivity(), OnMapReadyCallback {
             info.text = getString(R.string.map_gps_restored)
             draw()
         }
+        findViewById<Button>(R.id.btnGoogle).setOnClickListener {
+            val t = AppState.target
+            if (t != null && t.hasPosition) MainActivity.openInGoogleMaps(this, t.lat, t.lon)
+            else info.text = getString(R.string.map_no_target)
+        }
         val frag = supportFragmentManager.findFragmentById(R.id.map) as SupportMapFragment
         frag.getMapAsync(this)
     }
@@ -182,6 +187,33 @@ class MapActivity : AppCompatActivity(), OnMapReadyCallback {
                     .snippet(c.kindLabel + (if (c.locality.isNotEmpty()) " • " + c.locality else "") + " • " + HudView.fmtDist(c.distance))
                     .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_ROSE)).alpha(0.75f))
             }
+        }
+
+        // triangulacja: stanowiska, namiary i elipsa błędu 95%
+        for (s in AppState.sightings) {
+            val from = LatLng(s.lat, s.lon)
+            val fr = ObserverFrame(s.lat, s.lon, 0.0)
+            val ll = DoubleArray(2)
+            val fx = AppState.target?.fix
+            fr.destination(s.azimuth, if (fx != null) fr.inverse(fx.lat, fx.lon)[0] * 1.15 else 15_000.0, ll)
+            m.addPolyline(PolylineOptions().add(from, LatLng(ll[0], ll[1])).color(Color.argb(230, 255, 230, 0)).width(5f))
+            m.addMarker(MarkerOptions().position(from).title(getString(R.string.map_sighting))
+                .snippet(String.format(Locale.US, "az %.1f° ± %.1f°", s.azimuth, s.sigmaAz))
+                .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_BLUE)))
+        }
+        AppState.target?.fix?.let { fx ->
+            val c = LatLng(fx.lat, fx.lon)
+            val fr = ObserverFrame(fx.lat, fx.lon, 0.0)
+            val ll = DoubleArray(2)
+            val pts = (0 until 48).map { i ->
+                val a = i * Math.PI / 24
+                val u = 2.45 * fx.sigmaMajor * kotlin.math.cos(a)
+                val v = 2.45 * fx.sigmaMinor * kotlin.math.sin(a)
+                fr.destination(fx.axisAz + Math.toDegrees(kotlin.math.atan2(v, u)), kotlin.math.hypot(u, v).coerceAtLeast(0.5), ll)
+                LatLng(ll[0], ll[1])
+            }
+            m.addPolygon(PolygonOptions().addAll(pts).strokeColor(Color.argb(230, 255, 230, 0)).strokeWidth(3f).fillColor(Color.argb(60, 255, 230, 0)))
+            bounds.include(c)
         }
 
         // cel / najbardziej prawdopodobny punkt

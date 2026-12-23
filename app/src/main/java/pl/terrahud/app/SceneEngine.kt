@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import pl.terrahud.data.LandmarkRepository
+import pl.terrahud.data.MapRepository
 import pl.terrahud.data.PeakRepository
 import pl.terrahud.data.StructureData
 import pl.terrahud.data.StructureRepository
@@ -18,6 +20,12 @@ import pl.terrahud.terrain.PlaceObs
 import pl.terrahud.terrain.StructObs
 import pl.terrahud.data.TerrainRepository
 import pl.terrahud.geo.ObserverFrame
+import pl.terrahud.map.Landmark
+import pl.terrahud.map.MapModel
+import pl.terrahud.terrain.ElevationSource
+import pl.terrahud.terrain.GroundSamples
+import pl.terrahud.terrain.Place
+import pl.terrahud.terrain.StructureClassifier
 import pl.terrahud.terrain.Peak
 import pl.terrahud.terrain.PeakObs
 import pl.terrahud.terrain.Skyline
@@ -41,7 +49,10 @@ data class Settings(
     val structRadiusKm: Int,
     val showStructures: Boolean,
     val showPlaces: Boolean,
-    val includeTurbines: Boolean
+    val includeTurbines: Boolean,
+    /** Mapa OSM pod celownikiem: wszystko, co leży na i poniżej horyzontu. */
+    val useMap: Boolean,
+    val liveIdent: Boolean
 ) {
     /** Klucz parametrów wpływających na obliczenia sceny. */
     val sceneKey: String get() = "$radiusKm|$eyeHeight|$refractionK|$useGpsAltitude|$structRadiusKm|$includeTurbines"
@@ -64,7 +75,9 @@ data class Settings(
                 structRadiusKm = p.getString("struct_radius_km", "25")?.toIntOrNull() ?: 25,
                 showStructures = p.getBoolean("show_structures", true),
                 showPlaces = p.getBoolean("show_places", true),
-                includeTurbines = p.getBoolean("include_turbines", true)
+                includeTurbines = p.getBoolean("include_turbines", true),
+                useMap = p.getBoolean("use_map", true),
+                liveIdent = p.getBoolean("live_ident", true)
             )
         }
     }
@@ -74,6 +87,7 @@ data class Settings(
 class SceneData(
     val frame: ObserverFrame,
     val terrain: TerrainScene,
+    val elev: ElevationSource,
     val skyline: Skyline,
     val peaks: List<PeakObs>,
     val structures: List<StructObs>,
@@ -104,6 +118,23 @@ class SceneEngine(context: Context, private val scope: CoroutineScope) {
 
     @Volatile var scene: SceneData? = null
         private set
+
+    private val mapRepo = MapRepository(context.applicationContext)
+    private val landmarkRepo = LandmarkRepository(context.applicationContext)
+    private var mapJob: Job? = null
+    private var mapCenter: DoubleArray? = null
+    private var mapKey = ""
+    private var mapErrorAt = 0L
+
+    /** Mapa pokrycia terenu; kafle dochodzą w tle, także po gotowości sceny. */
+    val map: MapModel get() = mapRepo.model
+    @Volatile var landmarks: List<Landmark> = emptyList()
+        private set
+    /** Postęp pobierania mapy, np. "MAPA 40/120"; null = gotowa. */
+    @Volatile var mapStatus: String? = null
+        private set
+    private var placeCache: List<Place> = emptyList()
+    private var placeCacheKey = -1L
 
     private var job: Job? = null
     private var builtLat = Double.NaN
@@ -150,6 +181,64 @@ class SceneEngine(context: Context, private val scope: CoroutineScope) {
                 _status.value = SceneStatus.Error(e.message ?: e.javaClass.simpleName)
             }
         }
+    }
+
+    /**
+     * Pobieranie mapy nie blokuje sceny: szczyty i wieże działają od razu,
+     * a identyfikacja poniżej horyzontu poprawia się z każdym kaflem.
+     */
+    fun updateMap(lat: Double, lon: Double, s: Settings) {
+        if (!s.useMap || System.currentTimeMillis() - mapErrorAt < 30_000) return
+        val c = mapCenter
+        val key = "${s.structRadiusKm}"
+        if (c != null && key == mapKey && distance(lat, lon, c[0], c[1]) < 1000) return
+        mapCenter = doubleArrayOf(lat, lon)
+        mapKey = key
+        mapJob?.cancel()
+        mapJob = scope.launch {
+            mapStatus = "MAPA…"
+            try {
+                val mid = minOf(s.structRadiusKm, 25) * 1000.0
+                mapRepo.loadAround(lat, lon, 3500.0, mid) { d, t -> mapStatus = "MAPA $d/$t" }
+                if (map.isEmpty) {
+                    mapStatus = "MAPA: BRAK DANYCH (SPRAWDŹ INTERNET)"
+                    mapCenter = null
+                    mapErrorAt = System.currentTimeMillis()
+                } else mapStatus = "NAZWY MIEJSC…"
+                try {
+                    landmarks = landmarkRepo.load(lat, lon, mid)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) { /* dodatek – bez niego identyfikacja działa dalej */ }
+                if (!map.isEmpty) mapStatus = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mapCenter = null
+                mapErrorAt = System.currentTimeMillis()
+                mapStatus = "MAPA: ${e.message}"
+            }
+        }
+    }
+
+    /** Dociąga dokładną mapę miejsca, w które celuje użytkownik. */
+    suspend fun focusMap(g: GroundSamples): Boolean = mapRepo.loadFocus(g)
+
+    /** Miejscowości z Overpass i z kafli mapy razem. */
+    @Synchronized
+    fun allPlaces(): List<Place> {
+        val key = (structData?.places?.size ?: 0) * 100_000L + map.keys().size
+        if (key != placeCacheKey) {
+            val out = ArrayList(structData?.places ?: emptyList())
+            val byName = out.groupByTo(HashMap()) { it.name }
+            for (t in map.all()) for (p in t.places) {
+                val same = byName.getOrPut(p.name) { ArrayList() }
+                if (same.none { StructureClassifier.flatDist(it.lat, it.lon, p.lat, p.lon) < 2000 }) { same.add(p); out.add(p) }
+            }
+            placeCache = out
+            placeCacheKey = key
+        }
+        return placeCache
     }
 
     private suspend fun build(lat: Double, lon: Double, gpsAltMsl: Double, s: Settings) {
@@ -250,13 +339,14 @@ class SceneEngine(context: Context, private val scope: CoroutineScope) {
                     Identifier.observePlace(ts, place, sRadius * 1.2)?.let { po.add(it) }
                 }
             }
-            SceneData(frame, ts, sky, obs, Identifier.applyOcclusion(so), po, sRadius, ground, src)
+            SceneData(frame, ts, model, sky, obs, Identifier.applyOcclusion(so), po, sRadius, ground, src)
         }
         scene = result
         _status.value = SceneStatus.Ready(result)
     }
 
     fun clearCache() {
+        mapRepo.clearCache(); mapCenter = null
         terrainRepo.clearCache()
         fine = null; coarse = null; fineCenter = null; coarseCenter = null
         peaksCenter = null

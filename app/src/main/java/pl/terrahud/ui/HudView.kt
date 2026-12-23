@@ -51,7 +51,11 @@ class HudFrame(
     val showStructures: Boolean = true,
     val showPlaces: Boolean = true,
     /** [azymut, elewacja] Słońca lub null. */
-    val sun: DoubleArray? = null
+    val sun: DoubleArray? = null,
+    /** Co jest teraz pod krzyżem (na żywo). */
+    val live: String? = null,
+    /** Stan triangulacji. */
+    val triangulation: String? = null
 )
 
 /**
@@ -66,6 +70,8 @@ class HudView @JvmOverloads constructor(
     var frame: HudFrame? = null
     /** Szerokość zajęta przez przyciski po prawej stronie [px]. */
     var rightInset: Float = 0f
+    /** Panel celu na ekranie – dotknięcie otwiera punkt w Google Maps. */
+    val panelRect = RectF()
 
     private val dp = resources.displayMetrics.density
     private var color = Color.rgb(57, 255, 20)
@@ -136,6 +142,7 @@ class HudView @JvmOverloads constructor(
         drawSun(canvas, pose, cam, f.sun)
         drawTarget(canvas, pose, cam, f.target)
         drawReticle(canvas, pose)
+        drawLive(canvas, f)
         drawHeadingTape(canvas, pose)
         drawLrf(canvas, f)
         drawTargetPanel(canvas, f.target)
@@ -463,6 +470,27 @@ class HudView @JvmOverloads constructor(
         c.drawText(rl, cx - r - l - small.measureText(rl) - 6 * dp, cy + small.textSize + 2 * dp, small)
     }
 
+    /** Podpis pod krzyżem: co tam jest i jak daleko; niżej podpowiedź triangulacji. */
+    private fun drawLive(c: Canvas, f: HudFrame) {
+        var y = height / 2f + 50 * dp
+        f.live?.let {
+            val maxW = (width - rightInset) * 0.62f
+            var t = it
+            while (small.measureText(t) > maxW && t.length > 8) t = t.dropLast(2)
+            if (t != it) t = "$t…"
+            val w = small.measureText(t)
+            c.drawRect(width / 2f - w / 2 - 5 * dp, y - small.textSize - 2 * dp, width / 2f + w / 2 + 5 * dp, y + 4 * dp, panelBg)
+            c.drawText(t, width / 2f - w / 2, y, small)
+            y += small.textSize + 10 * dp
+        }
+        f.triangulation?.let {
+            val w = small.measureText(it)
+            val p = Paint(small).apply { color = warn.color }
+            c.drawRect(width / 2f - w / 2 - 5 * dp, y - small.textSize - 2 * dp, width / 2f + w / 2 + 5 * dp, y + 4 * dp, panelBg)
+            c.drawText(it, width / 2f - w / 2, y, p)
+        }
+    }
+
     private fun drawHeadingTape(c: Canvas, pose: Pose) {
         val usable = width - rightInset
         val cx = width / 2f
@@ -525,11 +553,13 @@ class HudView @JvmOverloads constructor(
     }
 
     private fun drawTargetPanel(c: Canvas, t: TargetInfo?) {
+        panelRect.setEmpty()
         t ?: return
         val lines = ArrayList<String>()
         lines.add("TGT ▸ " + t.name.uppercase(PL))
         val typ = t.kindLabel + if (t.locality.isNotEmpty()) " · " + t.locality else ""
         lines.add("TYP   $typ")
+        lines.add(String.format(Locale.US, "PEWNOŚĆ %d %%", (t.confidence * 100).roundToInt()))
         if (!t.structHeight.isNaN()) {
             lines.add(String.format(Locale.US, "WYS   %.0f m%s · wierzch. %.0f m n.p.m.",
                 t.structHeight, if (t.heightEstimated) " (szac.)" else "", t.height))
@@ -537,12 +567,14 @@ class HudView @JvmOverloads constructor(
             lines.add(String.format(Locale.US, "WYS   %.0f m n.p.m.", t.height))
         }
         if (!t.distance.isNaN()) {
-            val range = if (!t.rangeMin.isNaN() && !t.isPeak && !t.isStructure) {
+            val range = if (!t.rangeMin.isNaN()) {
                 val hi = if (t.rangeMax.isInfinite()) "∞" else fmtDist(t.rangeMax)
                 String.format(Locale.US, "ODL   %s (%s–%s)", fmtDist(t.distance), fmtDist(t.rangeMin), hi)
             } else String.format(Locale.US, "ODL   %s", fmtDist(t.distance))
             lines.add(range)
         }
+        lines.addAll(t.details)
+        for (a in t.alternatives) lines.add("ALT   $a")
         lines.add(String.format(Locale.US, "AZ    %.1f°  EL %+.2f°", t.azimuth, t.elevation))
         if (!t.deltaH.isNaN()) lines.add(String.format(Locale.US, "ΔH    %+.0f m", t.deltaH))
         if (t.hasPosition) {
@@ -559,8 +591,7 @@ class HudView @JvmOverloads constructor(
             }
             lines.add("WIDOCZN. $v")
         }
-        lines.add(String.format(Locale.US, "PEWNOŚĆ %d %%", (t.confidence * 100).roundToInt()))
-        for (a in t.alternatives) lines.add("ALT   $a")
+        if (t.hasPosition) lines.add("▸ DOTKNIJ PANELU: GOOGLE MAPS")
         if (t.corridor.isNotEmpty()) {
             lines.add("KIERUNEK (miejscowości):")
             // po 3 na linię
@@ -573,6 +604,7 @@ class HudView @JvmOverloads constructor(
         val right = width - rightInset - 8 * dp
         val top = 64f * dp
         val bottom = min(height - 40f * dp, top + lh * lines.size + 8 * dp)
+        panelRect.set(right - w, top, right, bottom)
         c.drawRect(right - w, top, right, bottom, panelBg)
         c.drawRect(right - w, top, right, bottom, thin)
         var y = top + lh
