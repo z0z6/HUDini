@@ -12,4 +12,5 @@ python test_calib_mc.py    # 14 losowych scen (statystyka błędu)
 python test_identify.py    # pewność identyfikacji
 python test_sun.py         # Słońce vs astropy (pip install astropy)
 python test_ident_flat.py  # obiekty w płaskim terenie
+python make_test_tiles.py ../../app/src/test/resources/tiles  # kafle do GroundTest (pip install mapbox-vector-tile shapely)
 ```

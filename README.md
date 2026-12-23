@@ -1,6 +1,10 @@
-# TerraHUD – identyfikacja obiektów na horyzoncie w widoku z aparatu (HUD)
+# TerraHUD – identyfikacja obiektów na horyzoncie i poniżej, w widoku z aparatu (HUD)
 
-Aplikacja na Androida, która identyfikuje to, co wskażesz celownikiem na horyzoncie:
+**Nowe w 1.1:** celuj też *poniżej* horyzontu – w dolinę, wieś, jezioro, las, drogę, pojedynczy
+budynek. Aplikacja sprawdza na mapie OpenStreetMap, co leży w miejscu, w które pada celownik.
+Gdy odległość jest niepewna, przycisk **TRIANG** wyznacza punkt z dwóch lub więcej stanowisk (pkt 3b).
+
+Aplikacja identyfikuje to, co wskażesz celownikiem. Na horyzoncie:
 **obiekty architektoniczne** (kościoły, dzwonnice, wieże widokowe i telekomunikacyjne,
 maszty, kominy, wieże ciśnień, turbiny wiatrowe, mosty z nazwą rzeki, zamki, pałace,
 klasztory, latarnie, silosy…), **szczyty** i **teren**. Gdy obiektu nie da się
@@ -36,8 +40,8 @@ oraz panel danych celu z szacowaną **pewnością identyfikacji**.
    Albo z terminala: `./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`.
 4. Testy obliczeń (bez telefonu): `./gradlew test`.
 
-> Projekt nie był kompilowany w środowisku, w którym powstał (brak dostępu do repozytoriów
-> Google/Maven). Matematyka została zweryfikowana niezależnie (patrz pkt 6). Jeśli Android
+> Wersję 1.1 sprawdzono kompilatorem Kotlin 2.0.21 z atrapami bibliotek Androida (brak dostępu do
+> repozytoriów Google/Maven); pełną budowę robi GitHub Actions po wgraniu na GitHub. Jeśli Android
 > Studio zaproponuje aktualizację wtyczki Gradle/AGP, możesz ją przyjąć.
 
 ## 3. Jak używać – procedura dla najwyższej dokładności
@@ -95,6 +99,43 @@ a po kalibracji 80–95%.
 **Najbardziej prawdopodobne współrzędne:** obiekt (gdy pewność ≥ 50%), punkt trafienia w teren
 (gdy przedział odległości jest wąski), najbardziej prawdopodobny kandydat albo sam kierunek.
 
+## 3b. Cele poniżej horyzontu i triangulacja
+
+**Pod krzyżem na żywo** widać, co tam jest i jak daleko, np. „Jezioro Żywieckie · 3,2 km–3,9 km”.
+**CEL** (albo stuknięcie w ekran) daje pełny panel: nazwę, typ, pewność, położenie względem
+miejscowości („1,2 km na płd. od: …”), pokrycie terenu, zbocze którego szczytu, park lub rezerwat
+i inne możliwości. Po chwili aplikacja dociąga dokładną mapę wskazanego miejsca i poprawia wynik
+(budynki, POI). Dotknięcie panelu otwiera punkt w Google Maps.
+
+**Jak to działa.** Zamiast jednego promienia liczony jest wachlarz ~1900 możliwych kierunków, ważony
+błędami kursu, pochylenia, GPS i wysokości. Każdy przecina model terenu z naniesionym lasem
+i budynkami. Trafione miejsca są sumowane na mapie. Jeśli jeden obiekt wyraźnie wygrywa, dostajesz jego
+nazwę; jeśli nie – ogólniejszą, ale prawdziwą odpowiedź (zabudowa wsi, las, okolica miejscowości).
+
+**Kalibracja decyduje o szczegółowości.** Symulacja na 12 typach celów (2–6 km, obserwator
+370 m nad doliną, sztuczny teren):
+
+| Błąd kursu / pochylenia | Właściwa nazwa jako pierwsza |
+|---|---|
+| 0,3° / 0,3° (po AUTO KAL, SŁOŃCE, ZERUJ) | 91% |
+| 1° / 0,5° | 62% |
+| 4° / 1° (sam kompas) | 29% – zwykle ogólna okolica |
+
+**TRIANG – triangulacja.** Potrzebna głównie na równinach, gdzie celownik przechodzi tuż nad ziemią
+i odległości nie da się odczytać z jednego miejsca.
+1. Nałóż krzyż na cel, naciśnij **TRIANG**.
+2. Odejdź w bok (prostopadle do kierunku patrzenia). HUD pokazuje, ile już przeszedłeś i ile warto.
+3. Nałóż krzyż na **ten sam punkt**, naciśnij **TRIANG**. Kolejne namiary zwiększają dokładność.
+   Przytrzymanie przycisku zaczyna od nowa.
+
+Mapa pokazuje namiary i elipsę błędu 95%. Symulacja na równinie, cel 3 km, GPS ±4 m, kurs ±0,3°:
+
+| Odejście w bok | Błąd położenia (mediana / 90%) |
+|---|---|
+| 150 m | 313 / 745 m |
+| 300 m | 141 / 372 m |
+| 750 m | 70 / 167 m |
+
 ## 4. Skąd bierze się dokładność
 
 | Element | Rozwiązanie |
@@ -127,6 +168,11 @@ a po kalibracji 80–95%.
 * Obiekt musi być w OpenStreetMap. Brak tagu `height` oznacza wysokość szacowaną z typu,
   co obniża pewność w pionie, ale nie wpływa na kierunek. Lasy i zwykła zabudowa nie są w modelu,
   więc obiekt „widoczny” wg modelu może być w rzeczywistości zasłonięty drzewami.
+* Wyjątek: cele poniżej horyzontu korzystają z mapy z lasem (przyjęte 16 m) i budynkami.
+* Aplikacja nie rozpoznaje obrazu z kamery: mówi, co jest na mapie w danym kierunku. Nowy lub
+  nienaniesiony w OSM obiekt dostanie opis miejsca, a nie nazwę.
+* Stojąc na wieży lub balkonie, ustaw w ustawieniach wysokość aparatu nad gruntem – bez tego cele
+  poniżej horyzontu wypadną zbyt blisko.
 * Pierwsze pobranie obiektów i miejscowości (Overpass) dla 25 km trwa kilka–kilkanaście sekund.
 
 ## 6. Weryfikacja (wykonana przy tworzeniu)
@@ -146,8 +192,10 @@ Algorytmy przeniesiono 1:1 do Pythona i sprawdzono z niezależnymi bibliotekami:
   turbina 78%, „Most na rzece Narew” 93%, kaplica schowana za kościołem uznana za zasłoniętą,
   pusty horyzont bez fałszywego obiektu.
 
-Testy jednostkowe JVM z tymi wartościami referencyjnymi: `app/src/test/.../GeometryTest.kt`
-i `StructuresTest.kt`.
+* dekoder kafli mapy vs niezależny koder `mapbox-vector-tile` (Python), także 300 uszkodzonych kafli;
+* elipsa błędu triangulacji: w 2000 prób punkt leżał w elipsie 95% w 95 ± 2% przypadków.
+
+Testy jednostkowe JVM: `GeometryTest.kt`, `StructuresTest.kt`, `GroundTest.kt` (`app/src/test/...`).
 
 ## 7. Struktura kodu
 
@@ -155,11 +203,14 @@ i `StructuresTest.kt`.
 geo/      Geo.kt (WGS84, ECEF/ENU, refrakcja), Mgrs.kt (UTM/MGRS)
 terrain/  Terrain.kt (kafle Terrarium), TerrainScene.kt (horyzont, widoczność, dalmierz),
           Structures.kt (typy obiektów, klasyfikacja tagów OSM), Identifier.kt (identyfikacja wielohipotezowa)
+          AimFan.kt (wachlarz celowania), GroundIdentifier.kt (co leży pod celownikiem),
+          TargetResolver.kt (szczyt/wieża czy miejsce na ziemi), Triangulation.kt
+map/      Mvt.kt (dekoder kafli), MapTile.kt (siatka „co tu leży”), MapLabels.kt (polskie nazwy typów)
 geo/Sun.kt  pozycja Słońca (NOAA) + refrakcja
 camera/   CameraMath.kt (orientacja, model kamery otworkowej, FOV z Camera2)
 sensors/  OrientationProvider.kt (fuzja czujników, tryb MAG/GYRO)
 vision/   SkylineCalibration.kt (detekcja linii nieba DP + dopasowanie), FrameGrabber.kt (CameraX)
-data/     Repositories.kt (pobieranie kafli i szczytów OSM, cache)
+data/     Repositories.kt (pobieranie kafli i szczytów OSM, cache), MapRepository.kt (kafle mapy, nazwy miejsc)
 app/      SceneEngine.kt (budowa sceny w tle), AppState.kt
 ui/       MainActivity (HUD + aparat), HudView (rysowanie), MapActivity (Google Maps), SettingsActivity
 ```
@@ -167,6 +218,7 @@ ui/       MainActivity (HUD + aparat), HudView (rysowanie), MapActivity (Google 
 ## 8. Źródła danych i licencje
 
 * Szczyty, obiekty, mosty, rzeki, miejscowości: © współtwórcy OpenStreetMap, licencja ODbL (Overpass API).
+* Mapa pod celownikiem: OpenFreeMap © OpenMapTiles, dane © współtwórcy OpenStreetMap (bez klucza).
 * Teren: Terrain Tiles (Mapzen, AWS Open Data). Źródła: SRTM, EU-DEM, ETOPO1 i inne;
   wymagana atrybucja.
 * Mapa: Google Maps SDK for Android (warunki Google Maps Platform).
