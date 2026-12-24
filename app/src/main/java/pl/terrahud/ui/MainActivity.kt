@@ -16,6 +16,7 @@ import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.WindowManager
 import android.widget.Button
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
@@ -51,6 +52,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import pl.terrahud.R
 import pl.terrahud.app.AppState
+import pl.terrahud.app.PinInfo
+import pl.terrahud.search.SearchItem
+import pl.terrahud.terrain.Locator
+import pl.terrahud.terrain.PlaceLabels
+import pl.terrahud.terrain.PlaceObs
+import pl.terrahud.terrain.Sight
 import pl.terrahud.app.SceneData
 import pl.terrahud.app.SceneEngine
 import pl.terrahud.app.SceneStatus
@@ -151,6 +158,19 @@ class MainActivity : AppCompatActivity() {
     private var liveText: String? = null
     private var liveAt = 0L
 
+    // --- wyszukiwarka i nazwy miejscowości ---
+    private lateinit var searchPanel: SearchPanel
+    private var pinItem: SearchItem? = null
+    private var pin: PinInfo? = null
+    private var pinJob: Job? = null
+    private var pinAt = 0L
+    private var placeObs: List<PlaceObs> = emptyList()
+    private var placeJob: Job? = null
+    private var placeScene: SceneData? = null
+    private var placeKey = -1L
+    private var placePos: DoubleArray? = null
+    private var placeAt = 0L
+
     // --- triangulacja ---
     private val sightings = ArrayList<Sighting>()
     /** Szacowana odległość celu z pierwszego namiaru [m] – do podpowiedzi, ile odejść. */
@@ -218,6 +238,13 @@ class MainActivity : AppCompatActivity() {
 
         setupButtons()
         setupTouch()
+        searchPanel = SearchPanel(this, engine, { doubleArrayOf(obsLat, obsLon) }, { pinItem != null }, { setPin(it) }, { clearPin() })
+        findViewById<android.view.View>(R.id.btnSearch).setOnClickListener { searchPanel.open() }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (searchPanel.isOpen) searchPanel.close() else finish()
+            }
+        })
         findViewById<android.view.View>(R.id.buttons).addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             hud.rightInset = v.width.toFloat() + 6 * resources.displayMetrics.density
         }
@@ -504,8 +531,98 @@ class MainActivity : AppCompatActivity() {
             lastLrfAt = now
             updateLive(pose, sc, now)
         }
+        if (sc != null) {
+            if (now - placeAt > 1500 && placeJob?.isActive != true) { placeAt = now; updatePlaces(sc) }
+            if (pinItem != null && now - pinAt > 1500 && pinJob?.isActive != true) refreshPin(sc, select = false)
+        }
         hud.frame = buildFrame(pose, sc)
         hud.invalidate()
+    }
+
+    // ================================================================ miejscowości i znacznik
+
+    /** Kierunki do najbliższych miejscowości – liczone w tle, gdy zmieni się miejsce albo dojdą dane. */
+    private fun updatePlaces(sc: SceneData) {
+        if (settings?.showPlaces == false || obsLat.isNaN()) return
+        val p = placePos
+        val key = engine.placesKey
+        if (sc === placeScene && key == placeKey && p != null && SceneEngine.distance(p[0], p[1], obsLat, obsLon) < 40) return
+        placeScene = sc
+        placeKey = key
+        placePos = doubleArrayOf(obsLat, obsLon)
+        val v = viewpoint(sc)
+        placeJob = lifecycleScope.launch {
+            placeObs = withContext(Dispatchers.Default) {
+                val r = sc.structRadius * 1.2
+                PlaceLabels.nearest(engine.allPlaces(), v.frame.lat, v.frame.lon, r).mapNotNull { Identifier.observePlace(v.terrain, it, r) }
+            }
+        }
+    }
+
+    private fun setPin(item: SearchItem) {
+        pinItem = item
+        pin = null
+        AppState.pin = null
+        val sc = engine.scene
+        if (sc == null || obsLat.isNaN()) {
+            showMessage("ZNACZNIK POJAWI SIĘ PO USTALENIU POZYCJI I TERENU", 5000)
+            return
+        }
+        pinJob?.cancel()
+        refreshPin(sc, select = true)
+        // dokładna mapa celu: wysokość budynku
+        if (settings?.useMap != false) lifecycleScope.launch { engine.focusPoint(item.lat, item.lon) }
+    }
+
+    private fun clearPin() {
+        pinJob?.cancel()
+        pinItem = null
+        pin = null
+        AppState.pin = null
+        if (target?.searched == true) { target = null; AppState.target = null; btnZero.isEnabled = false }
+        showMessage("ZNACZNIK USUNIĘTY")
+    }
+
+    /** Kierunek i widoczność wybranego miejsca z bieżącej pozycji. */
+    private fun refreshPin(sc: SceneData, select: Boolean) {
+        val item = pinItem ?: return
+        val first = select || pin == null
+        pinAt = System.currentTimeMillis()
+        val v = viewpoint(sc)
+        val map = if (settings?.useMap != false) engine.map else null
+        pinJob = lifecycleScope.launch {
+            val l = withContext(Dispatchers.Default) {
+                Locator.locate(v.frame, v.terrain, sc.elev, map, item.lat, item.lon, item.height, item.placeRank > 0)
+            }
+            if (pinItem !== item) return@launch
+            val p = PinInfo(item, l)
+            pin = p
+            AppState.pin = p
+            if (first || target?.searched == true) {
+                if (first) identJob?.cancel()
+                val t = pinTarget(p, v.frame)
+                target = t
+                AppState.target = t
+                btnZero.isEnabled = l.sight == Sight.VISIBLE
+            }
+            if (first) showMessage(item.title.uppercase(PL) + ": " + HudView.fmtDist(l.distance) + ", " + HudView.sightText(l).uppercase(PL), 6000)
+        }
+    }
+
+    private fun pinTarget(p: PinInfo, f: ObserverFrame): TargetInfo {
+        val i = p.item
+        val l = p.loc
+        val top = if (l.groundH.isNaN()) Double.NaN else l.groundH + l.height
+        val details = ArrayList<String>()
+        if (i.address.isNotEmpty() && i.name.isNotEmpty()) details.add("ADRES " + i.address)
+        details.add("WIDOK " + HudView.sightText(l))
+        return TargetInfo(
+            name = i.title, kindLabel = i.kind, locality = i.city, isPeak = false, isStructure = false, objectId = -1,
+            lat = i.lat, lon = i.lon, height = top, structHeight = Double.NaN, heightEstimated = true,
+            distance = l.distance, azimuth = l.azimuth, elevation = l.elevation, elTop = l.elevation, azHalf = 0.0,
+            confidence = 1.0, rangeMin = Double.NaN, rangeMax = Double.NaN, margin = Double.NaN, visibility = null, separation = Double.NaN,
+            alternatives = emptyList(), corridor = emptyList(), source = "WYSZUKIWARKA (OSM)", mgrs = Mgrs.format(i.lat, i.lon),
+            deltaH = top - f.height, details = details, searched = true)
     }
 
     private fun buildFrame(pose: Pose?, sc: SceneData?): HudFrame {
@@ -570,7 +687,11 @@ class MainActivity : AppCompatActivity() {
             showPlaces = s?.showPlaces ?: true,
             sun = if (obsLat.isNaN()) null else sunCache(now),
             live = if (now - liveAt < 2500) liveText else null,
-            triangulation = triStatus()
+            triangulation = triStatus(),
+            pin = pin,
+            places = placeObs,
+            placesHidden = s?.placesHidden ?: true,
+            maxPlaces = s?.maxPlaces ?: 10
         )
     }
 
@@ -664,12 +785,15 @@ class MainActivity : AppCompatActivity() {
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {
                 val t = target
-                if (t != null && t.hasPosition && hud.panelRect.contains(e.x, e.y)) openInGoogleMaps(this@MainActivity, t.lat, t.lon)
+                val p = pinItem
+                if (p != null && hud.pinRect.contains(e.x, e.y)) openInGoogleMaps(this@MainActivity, p.lat, p.lon)
+                else if (t != null && t.hasPosition && hud.panelRect.contains(e.x, e.y)) openInGoogleMaps(this@MainActivity, t.lat, t.lon)
                 else if (!manualCalib) identifyAt(e.x.toDouble(), e.y.toDouble(), fromTap = true)
                 return true
             }
 
             override fun onLongPress(e: MotionEvent) {
+                if (pinItem != null) clearPin()
                 identJob?.cancel()
                 target = null
                 AppState.target = null
@@ -1062,6 +1186,7 @@ class MainActivity : AppCompatActivity() {
     /** Po przebudowie sceny (zmiana pozycji) przelicz kierunek do celu. */
     private fun refreshTarget(sc: SceneData) {
         val t = target ?: return
+        if (t.searched) return // odświeża je refreshPin
         val nt = when {
             t.isPeak -> sc.peaks.firstOrNull { it.peak.id == t.objectId }?.let { p ->
                 t.copy(distance = p.distance, azimuth = p.azimuth, elevation = p.elevation, elTop = p.elevation,
@@ -1091,7 +1216,8 @@ class MainActivity : AppCompatActivity() {
     private fun zeroOnTarget() {
         val t = target
         val pose = currentPose()
-        if (t == null || !(t.isPeak || t.isStructure) || pose == null) {
+        val byPin = t?.searched == true && pin?.loc?.sight == Sight.VISIBLE
+        if (t == null || !(t.isPeak || t.isStructure || byPin) || pose == null) {
             showMessage("NAMIERZ SZCZYT LUB WIEŻĘ, NAŁÓŻ KRZYŻ NA WIERZCHOŁEK I NACIŚNIJ ZERUJ")
             return
         }

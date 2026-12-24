@@ -10,13 +10,17 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.AttributeSet
 import android.view.View
+import pl.terrahud.app.PinInfo
 import pl.terrahud.app.SceneData
 import pl.terrahud.app.TargetInfo
 import pl.terrahud.camera.CameraModel
 import pl.terrahud.camera.Pose
 import pl.terrahud.geo.Geo
 import pl.terrahud.terrain.Glyph
+import pl.terrahud.terrain.Located
+import pl.terrahud.terrain.PlaceLabels
 import pl.terrahud.terrain.PlaceObs
+import pl.terrahud.terrain.Sight
 import pl.terrahud.terrain.TerrainHit
 import pl.terrahud.terrain.Visibility
 import java.util.Locale
@@ -55,7 +59,12 @@ class HudFrame(
     /** Co jest teraz pod krzyżem (na żywo). */
     val live: String? = null,
     /** Stan triangulacji. */
-    val triangulation: String? = null
+    val triangulation: String? = null,
+    /** Miejsce wybrane w wyszukiwarce. */
+    val pin: PinInfo? = null,
+    val places: List<PlaceObs> = emptyList(),
+    val placesHidden: Boolean = true,
+    val maxPlaces: Int = 10
 )
 
 /**
@@ -72,6 +81,9 @@ class HudView @JvmOverloads constructor(
     var rightInset: Float = 0f
     /** Panel celu na ekranie – dotknięcie otwiera punkt w Google Maps. */
     val panelRect = RectF()
+    /** Dymek miejsca z wyszukiwarki – dotknięcie też otwiera Google Maps. */
+    val pinRect = RectF()
+    private val statusRect = RectF()
 
     private val dp = resources.displayMetrics.density
     private var color = Color.rgb(57, 255, 20)
@@ -102,6 +114,15 @@ class HudView @JvmOverloads constructor(
         setShadowLayer(2.5f * dp, 0f, 0f, Color.BLACK)
     }
     private val small = Paint(text).apply { textSize = 10f * dp }
+    private val placeBg = Paint(panelBg).apply { color = Color.argb(165, 0, 0, 0) }
+    private val place = Paint(text).apply { textSize = 12f * dp }
+    // znacznik wyszukiwarki ma własny kolor, żeby odróżniał się od reszty nakładki
+    private val pinColor = Color.rgb(255, 122, 0)
+    private val pinLine = Paint(line).apply { color = pinColor; strokeWidth = 2f * dp }
+    private val pinFill = Paint(fill).apply { color = pinColor }
+    private val pinBg = Paint(panelBg).apply { color = Color.argb(190, 0, 0, 0) }
+    private val pinText = Paint(text).apply { textSize = 14f * dp; color = Color.rgb(255, 160, 60) }
+    private val pinSmall = Paint(text).apply { textSize = 11f * dp; color = Color.rgb(255, 205, 160) }
     private val big = Paint(text).apply { textSize = 15f * dp }
     private val warn = Paint(text).apply { textSize = 13f * dp; color = Color.rgb(255, 176, 0) }
 
@@ -121,7 +142,7 @@ class HudView @JvmOverloads constructor(
     private fun applyColor(alpha: Int = 255) {
         val c = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
         line.color = c; thin.color = c; dashed.color = c; fill.color = c
-        text.color = c; small.color = c; big.color = c
+        text.color = c; small.color = c; big.color = c; place.color = c
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -137,15 +158,16 @@ class HudView @JvmOverloads constructor(
         }
         drawPitchLadder(canvas, pose, cam)
         f.scene?.let { drawSkyline(canvas, pose, cam, it, f.manualCalib || f.autoCalibRunning) }
-        f.scene?.let { if (f.showPlaces) drawPlaces(canvas, pose, cam, it) }
+        if (f.showPlaces) drawPlaces(canvas, pose, cam, f)
         f.scene?.let { drawObjects(canvas, pose, cam, it, f) }
         drawSun(canvas, pose, cam, f.sun)
-        drawTarget(canvas, pose, cam, f.target)
+        if (f.target?.searched != true) drawTarget(canvas, pose, cam, f.target)
         drawReticle(canvas, pose)
         drawLive(canvas, f)
         drawHeadingTape(canvas, pose)
         drawLrf(canvas, f)
         drawTargetPanel(canvas, f.target)
+        drawPin(canvas, pose, cam, f)
         drawStatus(canvas, f)
         drawWarnings(canvas, f)
         drawLoading(canvas, f)
@@ -357,30 +379,134 @@ class HudView @JvmOverloads constructor(
         }
     }
 
-    /** Nazwy miejscowości przy horyzoncie (mniejsze, przygaszone). */
-    private fun drawPlaces(c: Canvas, pose: Pose, cam: CameraModel, s: SceneData) {
-        val half = cam.diagFovDeg / 2
-        val hd = pose.heading
+    /**
+     * Najbliższe miejscowości. Widoczne: podpis przy zabudowie; schowane za horyzontem: przygaszony
+     * podpis zaczepiony na linii terenu. Podpisy schodzą w dół, żeby nie mieszać się ze szczytami i wieżami.
+     */
+    private fun drawPlaces(c: Canvas, pose: Pose, cam: CameraModel, f: HudFrame) {
+        if (abs(pose.pitch) > 35) return
         val usableW = width - rightInset
-        val placed = ArrayList<RectF>()
-        val list = s.places.filter { it.visible || it.p.rank >= 4 }
-            .filter { abs(Geo.angleDiff(it.azimuth, hd)) < half }
-            .sortedWith(compareByDescending<PlaceObs> { it.p.rank }.thenBy { it.distance })
-            .take(14)
-        applyColor(160)
-        for (po in list) {
-            if (!cam.projectAzEl(pose, po.azimuth, po.elevation, tmp)) continue
-            val x = tmp[0].toFloat(); val y = tmp[1].toFloat() + small.textSize * 1.4f
-            if (x < 0 || x > usableW || y < 0 || y > height - 40 * dp) continue
+        val top = 78 * dp
+        val bottom = height - 44 * dp
+        val lineH = place.textSize * 1.5f
+        val busy = ArrayList<RectF>()
+        // krzyż z podpisem na żywo i panel celu mają pierwszeństwo
+        busy.add(RectF(width / 2f - 48 * dp, height / 2f - 34 * dp, width / 2f + 48 * dp, height / 2f + 34 * dp))
+        // odczyty EL / PRZ na lewo od krzyża
+        busy.add(RectF(width / 2f - 46 * dp - text.measureText("EL +00.00°"), height / 2f - 20 * dp, width / 2f - 44 * dp, height / 2f + 16 * dp))
+        if (f.live != null) busy.add(RectF(width / 2f - usableW * 0.31f, height / 2f + 34 * dp, width / 2f + usableW * 0.31f, height / 2f + 56 * dp))
+        if (!statusRect.isEmpty) busy.add(statusRect)
+        if (!pinRect.isEmpty) busy.add(pinRect)
+        if (!panelRect.isEmpty) busy.add(RectF(panelRect.left, panelRect.top, panelRect.right, panelRect.bottom))
+        class Tag(val x: Float, val ay: Float, val r: RectF, val t: String, val visible: Boolean)
+        val tags = ArrayList<Tag>()
+        for (po in PlaceLabels.select(f.places, pose.heading, cam.diagFovDeg / 2, f.placesHidden)) {
+            if (tags.size >= f.maxPlaces) break
+            val sky = f.scene?.skyline?.angleAt(po.azimuth) ?: po.elevation
+            val el = if (po.visible) po.elevation else max(po.elevation, sky)
+            if (!cam.projectAzEl(pose, po.azimuth, el, tmp)) continue
+            val x = tmp[0].toFloat()
+            val ay = tmp[1].toFloat().coerceIn(top, bottom)
+            if (x < 0 || x > usableW) continue
             val t = po.p.name + " " + fmtDist(po.distance)
-            val w = small.measureText(t)
-            val rect = RectF(x - w / 2, y - small.textSize, x + w / 2, y + 2 * dp)
-            if (placed.any { RectF.intersects(it, rect) }) continue
-            placed.add(rect)
-            c.drawLine(x, y - small.textSize - 1 * dp, x, y - small.textSize * 2.1f, thin)
-            c.drawText(t, x - w / 2, y, small)
+            val w = place.measureText(t) + 8 * dp
+            val left = (x - w / 2).coerceIn(2 * dp, usableW - w - 2 * dp)
+            var r: RectF? = null
+            for (lvl in 0..7) {
+                val y = ay + 9 * dp + lvl * lineH * 1.08f
+                if (y + lineH > bottom) break
+                val q = RectF(left, y, left + w, y + lineH)
+                if (busy.none { RectF.intersects(it, q) }) { r = q; break }
+            }
+            val q = r ?: continue
+            busy.add(q)
+            tags.add(Tag(x, ay, q, t, po.visible))
+        }
+        // najpierw wszystkie linie, potem napisy – żadna linia nie przecina nazwy
+        for (g in tags) {
+            applyColor(if (g.visible) 255 else 150)
+            c.drawLine(g.x, g.ay, g.x, g.r.top, thin)
+            if (g.visible) c.drawCircle(g.x, g.ay, 2.4f * dp, fill) else c.drawCircle(g.x, g.ay, 2.4f * dp, thin)
+        }
+        for (g in tags) {
+            applyColor(if (g.visible) 255 else 190)
+            c.drawRect(g.r.left, g.r.top, g.r.right, g.r.bottom, placeBg)
+            c.drawText(g.t, g.r.left + 4 * dp, g.r.bottom - lineH * 0.3f, place)
         }
         applyColor()
+    }
+
+    /** Miejsce z wyszukiwarki: pinezka na podglądzie albo strzałka, w którą stronę się obrócić. */
+    private fun drawPin(c: Canvas, pose: Pose, cam: CameraModel, f: HudFrame) {
+        pinRect.setEmpty()
+        val p = f.pin ?: return
+        val l = p.loc
+        val usableW = width - rightInset
+        val name = p.item.title.uppercase(PL).let { if (it.length > 34) it.take(33) + "…" else it }
+        val info = fmtDist(l.distance) + " · " + sightText(l)
+        val addr = listOf(if (p.item.name.isEmpty()) "" else p.item.address, p.item.city).filter { it.isNotEmpty() }.joinToString(", ").ifEmpty { p.item.kind }
+        val off = Geo.angleDiff(l.azimuth, pose.heading)
+        // schowane za terenem pokazujemy na linii horyzontu, nad którą obiekt by wyrósł
+        val el = if (l.sight == Sight.BEHIND_TERRAIN || l.sight == Sight.UNKNOWN)
+            max(l.elevation, f.scene?.skyline?.angleAt(l.azimuth) ?: l.elevation) else l.elevation
+        val inFront = cam.projectAzEl(pose, l.azimuth, el, tmp)
+        val x = tmp[0].toFloat()
+        val y = tmp[1].toFloat()
+        val w = max(pinText.measureText(name), max(pinSmall.measureText(info), pinSmall.measureText(addr))) + 14 * dp
+        val sl = pinSmall.textSize * 1.35f
+        val h = pinText.textSize + 2 * sl + 10 * dp
+        if (inFront && x >= 0 && x <= usableW && abs(off) < 80) {
+            val ay = y.coerceIn(118 * dp, height - 60 * dp)
+            var top = max(68 * dp, ay - 34 * dp - h)
+            var left = (x - w / 2).coerceIn(4 * dp, max(4 * dp, usableW - w - 4 * dp))
+            pinRect.set(left, top, left + w, top + h)
+            if (!panelRect.isEmpty && RectF.intersects(pinRect, panelRect)) {
+                // panel innego celu jest w tym miejscu: przesuń dymek obok, a gdy się nie mieści – pod panel
+                if (x < panelRect.left && panelRect.left - w - 6 * dp > 4 * dp) left = panelRect.left - w - 6 * dp
+                else top = min(height - 60 * dp - h, max(ay + 22 * dp, panelRect.bottom + 6 * dp))
+                pinRect.set(left, top, left + w, top + h)
+            }
+            c.drawLine(x, if (top > ay) top else top + h, x, ay, pinLine)
+            c.drawRect(left, top, left + w, top + h, pinBg)
+            c.drawRect(left, top, left + w, top + h, pinLine)
+            c.drawText(name, left + 7 * dp, top + pinText.textSize + 3 * dp, pinText)
+            c.drawText(addr, left + 7 * dp, top + pinText.textSize + 3 * dp + sl, pinSmall)
+            c.drawText(info, left + 7 * dp, top + pinText.textSize + 3 * dp + 2 * sl, pinSmall)
+            if (ay != y) { // właściwy punkt jest nad / pod kadrem
+                val s = if (y < ay) -1 else 1
+                path.reset()
+                path.moveTo(x, ay + s * 12 * dp); path.lineTo(x - 8 * dp, ay); path.lineTo(x + 8 * dp, ay); path.close()
+                c.drawPath(path, pinFill)
+            } else {
+                c.drawCircle(x, ay, 9 * dp, pinLine)
+                if (l.sight == Sight.VISIBLE) c.drawCircle(x, ay, 4.5f * dp, pinFill)
+            }
+            return
+        }
+        // poza kadrem: krawędź po stronie, w którą trzeba się obrócić
+        val right = off > 0
+        val turn = String.format(Locale.US, "%.0f° W %s", abs(off), if (right) "PRAWO" else "LEWO")
+        val w2 = max(w, pinText.measureText(turn) + 14 * dp)
+        val h2 = h + pinText.textSize + 4 * dp
+        var cy = height * 0.36f
+        val a = 16 * dp
+        val left = if (right) usableW - w2 - a - 12 * dp else a + 12 * dp
+        pinRect.set(left, cy - h2 / 2, left + w2, cy + h2 / 2)
+        if (!panelRect.isEmpty && RectF.intersects(pinRect, panelRect)) {
+            cy = min(height - 50 * dp - h2 / 2, panelRect.bottom + 8 * dp + h2 / 2)
+            pinRect.set(left, cy - h2 / 2, left + w2, cy + h2 / 2)
+        }
+        c.drawRect(left, cy - h2 / 2, left + w2, cy + h2 / 2, pinBg)
+        c.drawRect(left, cy - h2 / 2, left + w2, cy + h2 / 2, pinLine)
+        c.drawText(turn, left + 7 * dp, cy - h2 / 2 + pinText.textSize + 3 * dp, pinText)
+        c.drawText(name, left + 7 * dp, cy - h2 / 2 + 2 * pinText.textSize + 7 * dp, pinText)
+        c.drawText(addr, left + 7 * dp, cy - h2 / 2 + 2 * pinText.textSize + 7 * dp + sl, pinSmall)
+        c.drawText(info, left + 7 * dp, cy - h2 / 2 + 2 * pinText.textSize + 7 * dp + 2 * sl, pinSmall)
+        val tip = if (right) usableW - 4 * dp else 4 * dp
+        val back = if (right) tip - a else tip + a
+        path.reset()
+        path.moveTo(tip, cy); path.lineTo(back, cy - a * 0.8f); path.lineTo(back, cy + a * 0.8f); path.close()
+        c.drawPath(path, pinFill)
     }
 
     /** Symbol Słońca ☉ – pomoc przy kalibracji na Słońce. */
@@ -554,12 +680,13 @@ class HudView @JvmOverloads constructor(
 
     private fun drawTargetPanel(c: Canvas, t: TargetInfo?) {
         panelRect.setEmpty()
-        t ?: return
+        // wyszukane miejsce opisuje dymek przy znaczniku – duży panel zasłaniałby to, czego szukasz
+        if (t == null || t.searched) return
         val lines = ArrayList<String>()
         lines.add("TGT ▸ " + t.name.uppercase(PL))
         val typ = t.kindLabel + if (t.locality.isNotEmpty()) " · " + t.locality else ""
         lines.add("TYP   $typ")
-        lines.add(String.format(Locale.US, "PEWNOŚĆ %d %%", (t.confidence * 100).roundToInt()))
+        if (!t.searched) lines.add(String.format(Locale.US, "PEWNOŚĆ %d %%", (t.confidence * 100).roundToInt()))
         if (!t.structHeight.isNaN()) {
             lines.add(String.format(Locale.US, "WYS   %.0f m%s · wierzch. %.0f m n.p.m.",
                 t.structHeight, if (t.heightEstimated) " (szac.)" else "", t.height))
@@ -618,6 +745,7 @@ class HudView @JvmOverloads constructor(
     private fun drawStatus(c: Canvas, f: HudFrame) {
         val lh = small.textSize * 1.3f
         var y = height - 12f * dp - lh * (f.statusLines.size - 1) - 28 * dp
+        statusRect.set(0f, y - lh, 14 * dp + (f.statusLines.maxOfOrNull { small.measureText(it) } ?: 0f), height.toFloat())
         for (s in f.statusLines) {
             c.drawText(s, 10 * dp, y, small)
             y += lh
@@ -664,6 +792,16 @@ class HudView @JvmOverloads constructor(
 
     companion object {
         private val PL: Locale = Locale.forLanguageTag("pl")
+
+        private val DIRS = arrayOf("płn.", "płn.-wsch.", "wsch.", "płd.-wsch.", "płd.", "płd.-zach.", "zach.", "płn.-zach.")
+        fun compass(az: Double): String = "na " + DIRS[((Geo.normDeg(az) + 22.5) / 45).toInt() % 8]
+
+        fun sightText(l: Located): String = when (l.sight) {
+            Sight.VISIBLE -> "powinno być widać"
+            Sight.BEHIND_COVER -> "zasłania " + l.blocker + " " + fmtDist(l.blockerDistance) + " stąd"
+            Sight.BEHIND_TERRAIN -> String.format(Locale.US, "za horyzontem (%.1f° niżej)", l.below)
+            Sight.UNKNOWN -> "za daleko, by ocenić widoczność"
+        }
 
         fun fmtDist(m: Double): String = when {
             m.isNaN() -> "---"

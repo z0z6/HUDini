@@ -189,6 +189,11 @@ class MapActivity : AppCompatActivity(), OnMapReadyCallback {
             }
         }
 
+        AppState.pin?.let { p ->
+            m.addMarker(MarkerOptions().position(LatLng(p.item.lat, p.item.lon)).title(p.item.title).snippet(getString(R.string.map_search))
+                .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_ORANGE)))
+        }
+
         // triangulacja: stanowiska, namiary i elipsa błędu 95%
         for (s in AppState.sightings) {
             val from = LatLng(s.lat, s.lon)

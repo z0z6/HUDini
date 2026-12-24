@@ -21,7 +21,10 @@ import pl.terrahud.terrain.StructObs
 import pl.terrahud.data.TerrainRepository
 import pl.terrahud.geo.ObserverFrame
 import pl.terrahud.map.Landmark
+import pl.terrahud.map.MapLabels
 import pl.terrahud.map.MapModel
+import pl.terrahud.search.SearchItem
+import pl.terrahud.search.SearchText
 import pl.terrahud.terrain.ElevationSource
 import pl.terrahud.terrain.GroundSamples
 import pl.terrahud.terrain.Place
@@ -52,7 +55,9 @@ data class Settings(
     val includeTurbines: Boolean,
     /** Mapa OSM pod celownikiem: wszystko, co leży na i poniżej horyzontu. */
     val useMap: Boolean,
-    val liveIdent: Boolean
+    val liveIdent: Boolean,
+    val placesHidden: Boolean = true,
+    val maxPlaces: Int = 10
 ) {
     /** Klucz parametrów wpływających na obliczenia sceny. */
     val sceneKey: String get() = "$radiusKm|$eyeHeight|$refractionK|$useGpsAltitude|$structRadiusKm|$includeTurbines"
@@ -77,7 +82,9 @@ data class Settings(
                 showPlaces = p.getBoolean("show_places", true),
                 includeTurbines = p.getBoolean("include_turbines", true),
                 useMap = p.getBoolean("use_map", true),
-                liveIdent = p.getBoolean("live_ident", true)
+                liveIdent = p.getBoolean("live_ident", true),
+                placesHidden = p.getBoolean("places_hidden", true),
+                maxPlaces = p.getString("max_places", "10")?.toIntOrNull() ?: 10
             )
         }
     }
@@ -224,10 +231,40 @@ class SceneEngine(context: Context, private val scope: CoroutineScope) {
     /** Dociąga dokładną mapę miejsca, w które celuje użytkownik. */
     suspend fun focusMap(g: GroundSamples): Boolean = mapRepo.loadFocus(g)
 
+    suspend fun focusPoint(lat: Double, lon: Double): Boolean = mapRepo.loadPoint(lat, lon)
+
+    /** Zmienia się, gdy dochodzą nowe miejscowości (kolejne kafle albo dane Overpass). */
+    val placesKey: Long get() = (structData?.places?.size ?: 0) * 100_000L + map.keys().size
+
+    /** Wszystko nazwane, co już pobrano – wyszukiwanie natychmiastowe i offline. */
+    fun searchItems(): List<SearchItem> {
+        val out = ArrayList<SearchItem>()
+        val places = allPlaces()
+        val cell = HashMap<Long, String>()
+        fun near(lat: Double, lon: Double): String = cell.getOrPut(((lat * 200).toLong() shl 32) xor (lon * 130).toLong()) {
+            places.minByOrNull { StructureClassifier.flatDist(lat, lon, it.lat, it.lon) / (1 + 0.25 * it.rank) }
+                ?.takeIf { StructureClassifier.flatDist(lat, lon, it.lat, it.lon) < 7000 }?.name ?: ""
+        }
+        for (p in places) out.add(SearchItem(p.name, MapLabels.osm("place", p.type), "", "", "", p.lat, p.lon, p.rank))
+        scene?.let { sc ->
+            for (o in sc.structures) if (o.s.name.isNotEmpty())
+                out.add(SearchItem(o.s.name, o.s.label, "", "", o.s.locality.ifEmpty { near(o.s.lat, o.s.lon) }, o.s.lat, o.s.lon, 0, o.s.height))
+            for (p in sc.peaks) if (p.peak.name.isNotEmpty()) out.add(SearchItem(p.peak.name, "Szczyt", "", "", "", p.peak.lat, p.peak.lon))
+        }
+        for (l in landmarks) out.add(SearchItem(l.name, l.label, "", "", near(l.lat, l.lon), l.lat, l.lon))
+        for (t in map.all()) {
+            for (o in t.objects) if (o.name.isNotEmpty())
+                out.add(SearchItem(o.name, o.label, o.street, o.number, near(o.lat, o.lon), o.lat, o.lon, 0, if (o.isBuilding) o.height else Double.NaN))
+            for (l in t.landmarks) out.add(SearchItem(l.name, l.label, "", "", near(l.lat, l.lon), l.lat, l.lon))
+            for (w in t.waterNames) if (!w.river) { val m = w.lat.size / 2; out.add(SearchItem(w.name, "Jezioro / zbiornik", "", "", near(w.lat[m], w.lon[m]), w.lat[m], w.lon[m])) }
+        }
+        return SearchText.merge(out)
+    }
+
     /** Miejscowości z Overpass i z kafli mapy razem. */
     @Synchronized
     fun allPlaces(): List<Place> {
-        val key = (structData?.places?.size ?: 0) * 100_000L + map.keys().size
+        val key = placesKey
         if (key != placeCacheKey) {
             val out = ArrayList(structData?.places ?: emptyList())
             val byName = out.groupByTo(HashMap()) { it.name }

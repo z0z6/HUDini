@@ -162,6 +162,29 @@ object MapLabels {
         return (label ?: "Obiekt") to (if (key in poiMajor) 4.0 else if (name.isNotEmpty()) 2.2 else 1.6)
     }
 
+    /** Polska nazwa typu dla pary klucz=wartość z OSM (wyniki wyszukiwania). */
+    fun osm(key: String, value: String): String = when (key) {
+        "place" -> when (value) {
+            "city", "town" -> "Miasto"; "village" -> "Wieś"; "hamlet", "isolated_dwelling", "farm" -> "Przysiółek"
+            "suburb", "quarter", "neighbourhood" -> "Dzielnica / osiedle"; "house" -> "Adres"; else -> "Miejsce"
+        }
+        "highway" -> if (value == "bus_stop") "Przystanek" else "Ulica / droga"
+        "natural" -> when (value) { "peak" -> "Szczyt"; "saddle" -> "Przełęcz"; "water" -> "Jezioro / staw"; else -> "Miejsce" }
+        "waterway" -> waterway(value)
+        "amenity", "tourism", "historic", "leisure", "railway" -> poiSub[value] ?: "Miejsce"
+        "shop" -> poiSub[value] ?: "Sklep"
+        "office", "craft" -> "Firma"
+        "man_made" -> when (value) {
+            "chimney" -> "Komin"; "water_tower" -> "Wieża ciśnień"; "mast" -> "Maszt"; "tower", "communications_tower" -> "Wieża"
+            "works" -> "Zakład przemysłowy"; "bridge" -> "Most"; else -> "Obiekt"
+        }
+        "power" -> if (value == "plant") "Elektrownia" else "Obiekt energetyczny"
+        "landuse" -> landuse(value).first ?: "Teren"
+        "boundary" -> "Obszar"
+        "building" -> "Budynek"
+        else -> "Miejsce"
+    }
+
     /** Czy POI danego typu nazywa cały obszar landuse (np. cmentarz, szkoła). */
     fun poiNamesArea(poiLabel: String, areaLabel: String): Boolean = poiLabel == areaLabel ||
             (areaLabel == "Uczelnia" && poiLabel == "Szkoła wyższa") ||

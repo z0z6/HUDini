@@ -1,7 +1,9 @@
 package pl.terrahud.app
 
+import pl.terrahud.search.SearchItem
 import pl.terrahud.terrain.Fix
 import pl.terrahud.terrain.Identification2
+import pl.terrahud.terrain.Located
 import pl.terrahud.terrain.Sighting
 import pl.terrahud.terrain.Visibility
 
@@ -51,10 +53,15 @@ data class TargetInfo(
     /** Dodatkowe wiersze panelu: pokrycie, położenie względem miejscowości, stok, park… */
     val details: List<String> = emptyList(),
     /** Elipsa błędu z triangulacji. */
-    val fix: Fix? = null
+    val fix: Fix? = null,
+    /** Miejsce wybrane w wyszukiwarce (położenie znane, nie rozpoznane z kierunku). */
+    val searched: Boolean = false
 ) {
     val hasPosition: Boolean get() = !lat.isNaN() && !lon.isNaN()
 }
+
+/** Znacznik miejsca z wyszukiwarki, przypięty do podglądu. */
+class PinInfo(val item: SearchItem, val loc: Located)
 
 /** Stan współdzielony pomiędzy ekranami (HUD <-> mapa). */
 object AppState {
@@ -65,6 +72,7 @@ object AppState {
     @Volatile var heading: Double = Double.NaN
     @Volatile var hfov: Double = 60.0
     @Volatile var target: TargetInfo? = null
+    @Volatile var pin: PinInfo? = null
     /** Ostatnie pełne wskazanie celownikiem (korytarz, kandydaci) – dla mapy. */
     @Volatile var lastIdent: Identification2? = null
     /** Zapisane namiary triangulacji – dla mapy. */

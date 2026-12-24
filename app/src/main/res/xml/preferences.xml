@@ -59,8 +59,22 @@
             app:defaultValue="true" />
         <SwitchPreferenceCompat
             app:key="show_places"
-            app:title="Pokazuj nazwy miejscowości przy horyzoncie"
+            app:title="Pokazuj nazwy najbliższych miejscowości"
             app:defaultValue="true" />
+        <SwitchPreferenceCompat
+            app:key="places_hidden"
+            app:dependency="show_places"
+            app:title="Także miejscowości za horyzontem"
+            app:summary="Przygaszony podpis pokazuje kierunek; na równinie prawie wszystkie są za horyzontem"
+            app:defaultValue="true" />
+        <ListPreference
+            app:key="max_places"
+            app:dependency="show_places"
+            app:title="Ile miejscowości naraz"
+            app:entries="@array/max_places_values"
+            app:entryValues="@array/max_places_values"
+            app:defaultValue="10"
+            app:useSimpleSummaryProvider="true" />
         <SwitchPreferenceCompat
             app:key="include_turbines"
             app:title="Uwzględniaj turbiny wiatrowe"

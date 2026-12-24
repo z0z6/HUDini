@@ -142,6 +142,13 @@ class MapRepository(context: Context) {
         return load(ids) { _, _ -> } > 0
     }
 
+    /** Dokładna mapa wokół jednego punktu (np. wybranego w wyszukiwarce). */
+    suspend fun loadPoint(lat: Double, lon: Double): Boolean {
+        val ids = tiles(lat, lon, 300.0, MapModel.Z_FINE)
+        synchronized(focus) { for (id in ids) focus.add(id.key) }
+        return load(ids) { _, _ -> } > 0
+    }
+
     private fun tiles(lat: Double, lon: Double, r: Double, z: Int): List<TileId> {
         val g = TileMath.tileRange(lat, lon, r, z)
         val world = 256.0 * (1 shl z)
@@ -170,7 +177,7 @@ class LandmarkRepository(context: Context) {
     private val dir = File(context.cacheDir, "landmarks").apply { mkdirs() }
 
     suspend fun load(lat: Double, lon: Double, radius: Double): List<Landmark> = withContext(Dispatchers.IO) {
-        val f = File(dir, String.format(Locale.US, "v1_%.2f_%.2f_%d.json", lat, lon, radius.toInt()))
+        val f = File(dir, String.format(Locale.US, "v2_%.2f_%.2f_%d.json", lat, lon, radius.toInt()))
         val json = if (f.exists() && System.currentTimeMillis() - f.lastModified() < 30L * 24 * 3600 * 1000) f.readText()
         else {
             val a = String.format(Locale.US, "(around:%d,%.6f,%.6f)", radius.toInt(), lat, lon)
@@ -184,8 +191,8 @@ class LandmarkRepository(context: Context) {
                     "nwr[\"power\"~\"^(plant|substation)$\"][\"name\"]$a;" +
                     "nwr[\"landuse\"~\"^(quarry|landfill)$\"][\"name\"]$a;" +
                     "way[\"aerialway\"][\"name\"]$a;" +
-                    ");out center tags;"
-            fetchOverpass(q).also { f.writeText(it) }
+                    ");out center;"
+            Overpass.fetch(q).also { f.writeText(it) }
         }
         parse(json)
     }
@@ -249,14 +256,17 @@ class LandmarkRepository(context: Context) {
         if (t.has("place")) return Triple("Miejsce (nazwa lokalna)", 250.0, 0.9)
         return null
     }
+}
 
-    private fun fetchOverpass(q: String): String {
+/** Zapytania Overpass z zapasowym serwerem. */
+internal object Overpass {
+    fun fetch(q: String, client: okhttp3.OkHttpClient = Http.client): String {
         var err = "brak odpowiedzi"
         for (ep in listOf("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter")) {
             try {
                 val req = Request.Builder().url(ep).header("User-Agent", Http.USER_AGENT)
                     .post(FormBody.Builder().add("data", q).build()).build()
-                Http.client.newCall(req).execute().use { r ->
+                client.newCall(req).execute().use { r ->
                     val b = if (r.isSuccessful) r.body?.string() else null
                     // Overpass potrafi zwrócić 200 z błędem przekroczenia czasu i pustą listą
                     if (b != null && !b.contains("runtime error")) return b

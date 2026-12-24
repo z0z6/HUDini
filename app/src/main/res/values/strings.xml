@@ -4,6 +4,21 @@
     <string name="settings_title">Ustawienia TerraHUD</string>
 
     <string name="btn_target">CEL</string>
+    <string name="search_open">Szukaj miejsca lub obiektu</string>
+    <string name="search_hint">Szukaj, np. Orlen w Ostrołęce</string>
+    <string name="search_close">ZAMKNIJ</string>
+    <string name="search_remove">USUŃ ZNACZNIK</string>
+    <string name="search_example">Wpisz nazwę, adres lub typ obiektu. Kolejne słowa zawężają listę, np. „Orlen w Ostrołęce al. WP”.</string>
+    <string name="search_recent">Ostatnio wybrane:</string>
+    <string name="search_hint_more">Pisz dalej…</string>
+    <string name="search_online">Szukam w sieci…</string>
+    <string name="search_deep">Przeszukuję okolicę dokładniej…</string>
+    <string name="search_none">Nic nie znaleziono. Sprawdź pisownię albo podaj samą nazwę i miejscowość.</string>
+    <string name="search_partial">Nic nie pasuje do wszystkich słów. Najbliższe wyniki:</string>
+    <string name="search_offline">Wyszukiwarka sieciowa nie odpowiada, a w pobranej mapie tego nie ma. Spróbuj za chwilę.</string>
+    <string name="search_offline_some">Wyniki: %1$d (część źródeł sieciowych nie odpowiada)</string>
+    <string name="search_count">Wyniki: %1$d. Wybierz albo dopisz ulicę, żeby zawęzić.</string>
+    <string name="map_search">Wyszukane miejsce</string>
     <string name="btn_tri">TRIANG</string>
     <string name="btn_tri_n">TRIANG %1$d</string>
     <string name="btn_google">GOOGLE MAPS</string>
