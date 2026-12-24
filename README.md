@@ -1,5 +1,8 @@
 # TerraHUD – identyfikacja obiektów na horyzoncie i poniżej, w widoku z aparatu (HUD)
 
+**Nowe w 1.2:** lupka **szukaj** – wpisz np. „Orlen w Ostrołęce”, dopisz ulicę, wybierz obiekt, a podgląd
+pokaże, gdzie jest (pkt 3c). Nazwy najbliższych miejscowości widać teraz zawsze, także tych za horyzontem.
+
 **Nowe w 1.1:** celuj też *poniżej* horyzontu – w dolinę, wieś, jezioro, las, drogę, pojedynczy
 budynek. Aplikacja sprawdza na mapie OpenStreetMap, co leży w miejscu, w które pada celownik.
 Gdy odległość jest niepewna, przycisk **TRIANG** wyznacza punkt z dwóch lub więcej stanowisk (pkt 3b).
@@ -40,8 +43,8 @@ oraz panel danych celu z szacowaną **pewnością identyfikacji**.
    Albo z terminala: `./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`.
 4. Testy obliczeń (bez telefonu): `./gradlew test`.
 
-> Wersję 1.1 sprawdzono kompilatorem Kotlin 2.0.21 z atrapami bibliotek Androida (brak dostępu do
-> repozytoriów Google/Maven); pełną budowę robi GitHub Actions po wgraniu na GitHub. Jeśli Android
+> Zmiany sprawdzane są kompilatorem Kotlin z atrapami bibliotek Androida; pełną budowę robi GitHub
+> Actions po wgraniu na GitHub. Jeśli Android
 > Studio zaproponuje aktualizację wtyczki Gradle/AGP, możesz ją przyjąć.
 
 ## 3. Jak używać – procedura dla najwyższej dokładności
@@ -136,6 +139,25 @@ Mapa pokazuje namiary i elipsę błędu 95%. Symulacja na równinie, cel 3 km, G
 | 300 m | 141 / 372 m |
 | 750 m | 70 / 167 m |
 
+## 3c. Szukanie i nazwy miejscowości
+
+**Lupka** (prawy górny róg) otwiera wyszukiwarkę. Kolejne słowa zawężają listę: „Orlen” → „Orlen w Ostrołęce” →
+„Orlen w Ostrołęce al. WP”. Rozumie odmianę („w Ostrołęce”), brak polskich liter, literówki, skróty (al., ul., WP, JP2)
+i rodzaje obiektów („stacja paliw”, „apteka”, „komin”). Po wyborze na podglądzie pojawia się pomarańczowy znacznik:
+
+* w kadrze – kółko w miejscu obiektu (z kropką, gdy powinno go być widać) i dymek z adresem i odległością,
+* poza kadrem – strzałka i kąt, np. „62° W PRAWO”,
+* zawsze z informacją, co zasłania: zabudowa, las albo horyzont. Zasłonięty terenem obiekt jest zaznaczony na linii horyzontu.
+
+Dotknięcie dymka otwiera Google Maps. Znacznik usuwa się w wyszukiwarce albo długim przytrzymaniem podglądu.
+Widoczny obiekt z wyszukiwarki nadaje się też do **ZERUJ** (nałóż na niego krzyż) – przydatne tam, gdzie nie ma szczytów.
+
+Wyniki z pobranej mapy działają offline; w sieci pyta Photon (podpowiedzi) i Overpass (komplet w okolicy). Bazą jest
+OpenStreetMap: adres może różnić się od potocznego, a brakującą ulicę aplikacja uzupełnia nazwą najbliższej.
+
+**Miejscowości:** pełna kropka = powinna być widoczna, pusta i przygaszony napis = za horyzontem. Liczbę podpisów
+i ukrywanie niewidocznych ustawia się w ustawieniach.
+
 ## 4. Skąd bierze się dokładność
 
 | Element | Rozwiązanie |
@@ -195,7 +217,7 @@ Algorytmy przeniesiono 1:1 do Pythona i sprawdzono z niezależnymi bibliotekami:
 * dekoder kafli mapy vs niezależny koder `mapbox-vector-tile` (Python), także 300 uszkodzonych kafli;
 * elipsa błędu triangulacji: w 2000 prób punkt leżał w elipsie 95% w 95 ± 2% przypadków.
 
-Testy jednostkowe JVM: `GeometryTest.kt`, `StructuresTest.kt`, `GroundTest.kt` (`app/src/test/...`).
+Testy jednostkowe JVM: `GeometryTest.kt`, `StructuresTest.kt`, `GroundTest.kt`, `SearchTest.kt` (`app/src/test/...`).
 
 ## 7. Struktura kodu
 
@@ -204,13 +226,15 @@ geo/      Geo.kt (WGS84, ECEF/ENU, refrakcja), Mgrs.kt (UTM/MGRS)
 terrain/  Terrain.kt (kafle Terrarium), TerrainScene.kt (horyzont, widoczność, dalmierz),
           Structures.kt (typy obiektów, klasyfikacja tagów OSM), Identifier.kt (identyfikacja wielohipotezowa)
           AimFan.kt (wachlarz celowania), GroundIdentifier.kt (co leży pod celownikiem),
+          Locator.kt (kierunek i widoczność znanego punktu, wybór miejscowości),
           TargetResolver.kt (szczyt/wieża czy miejsce na ziemi), Triangulation.kt
+search/   Search.kt (odmiana, skróty, zawężanie, zapytania Overpass)
 map/      Mvt.kt (dekoder kafli), MapTile.kt (siatka „co tu leży”), MapLabels.kt (polskie nazwy typów)
 geo/Sun.kt  pozycja Słońca (NOAA) + refrakcja
 camera/   CameraMath.kt (orientacja, model kamery otworkowej, FOV z Camera2)
 sensors/  OrientationProvider.kt (fuzja czujników, tryb MAG/GYRO)
 vision/   SkylineCalibration.kt (detekcja linii nieba DP + dopasowanie), FrameGrabber.kt (CameraX)
-data/     Repositories.kt (pobieranie kafli i szczytów OSM, cache), MapRepository.kt (kafle mapy, nazwy miejsc)
+data/     Repositories.kt (pobieranie kafli i szczytów OSM, cache), MapRepository.kt (kafle mapy, nazwy miejsc), SearchRepository.kt
 app/      SceneEngine.kt (budowa sceny w tle), AppState.kt
 ui/       MainActivity (HUD + aparat), HudView (rysowanie), MapActivity (Google Maps), SettingsActivity
 ```
@@ -219,6 +243,7 @@ ui/       MainActivity (HUD + aparat), HudView (rysowanie), MapActivity (Google 
 
 * Szczyty, obiekty, mosty, rzeki, miejscowości: © współtwórcy OpenStreetMap, licencja ODbL (Overpass API).
 * Mapa pod celownikiem: OpenFreeMap © OpenMapTiles, dane © współtwórcy OpenStreetMap (bez klucza).
+* Wyszukiwanie: Photon (komoot) i Overpass API, dane © współtwórcy OpenStreetMap.
 * Teren: Terrain Tiles (Mapzen, AWS Open Data). Źródła: SRTM, EU-DEM, ETOPO1 i inne;
   wymagana atrybucja.
 * Mapa: Google Maps SDK for Android (warunki Google Maps Platform).
