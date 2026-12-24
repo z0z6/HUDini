@@ -17,9 +17,12 @@ import pl.terrahud.terrain.GroundAnswer
 import pl.terrahud.terrain.GroundIdentifier
 import pl.terrahud.terrain.GroundLevel
 import pl.terrahud.terrain.Identifier
+import pl.terrahud.terrain.Locator
 import pl.terrahud.terrain.Peak
 import pl.terrahud.terrain.PeakObs
 import pl.terrahud.terrain.Place
+import pl.terrahud.terrain.PlaceLabels
+import pl.terrahud.terrain.Sight
 import pl.terrahud.terrain.Sighting
 import pl.terrahud.terrain.Structure
 import pl.terrahud.terrain.StructureClassifier
@@ -196,6 +199,49 @@ class GroundTest {
         assertTrue("trafność ${hit / m}", hit / m > 0.8)
         assertTrue("w czołówce ${listed / m}", listed / m > 0.95)
         assertTrue("pewność ${conf / m} nie może przewyższać trafności ${hit / m}", conf / m < hit / m + 0.05)
+    }
+
+    /** Punkt wybrany w wyszukiwarce: kierunek i uczciwa informacja, co go zasłania. */
+    @Test
+    fun locatesSearchedPoint() {
+        fun at(e: Double, n: Double, f: ObserverFrame = frame, h: Double = Double.NaN) =
+            Locator.locate(f, TerrainScene(f, dem, 30_000.0), dem, map, lat(n), lon(e), h, false)
+        val k = at(-1200.0, 2900.0)
+        assertEquals(Sight.VISIBLE, k.sight)
+        assertEquals("wysokość budynku z mapy", 18.0, k.height, 1e-9)
+        assertEquals(aim(-1200.0, 2900.0)[0], k.azimuth, 1e-6)
+        // za grzbietem
+        val z = at(500.0, 12_000.0)
+        assertEquals(Sight.BEHIND_TERRAIN, z.sight)
+        assertTrue(z.below > 0.5)
+        // z dna doliny przez las 16 m
+        val low = ObserverFrame(lat(3000.0), lon(-4600.0), dem.elevation(lat(3000.0), lon(-4600.0)) + 1.6)
+        val l = at(-1200.0, 2900.0, low)
+        assertEquals("$l", Sight.BEHIND_COVER, l.sight)
+        assertEquals("las", l.blocker)
+        assertEquals(600.0, l.blockerDistance, 60.0)
+        // poza pobranym terenem
+        val far = Locator.locate(frame, scene, { _, _ -> Double.NaN }, map, 50.5, 19.5, Double.NaN, false)
+        assertEquals(Sight.UNKNOWN, far.sight)
+        assertTrue(far.elevation < 0 && kotlin.math.abs(Geo.angleDiff(far.azimuth, 0.0)) < 1)
+    }
+
+    /** Na równinie wsie giną za horyzontem – mimo to najbliższe muszą mieć podpis. */
+    @Test
+    fun nearestPlacesAreLabeledEvenWhenHidden() {
+        val flat = ElevationSource { _, _ -> 100.0 }
+        val f = ObserverFrame(53.0843, 21.5750, 101.6)
+        val t = TerrainScene(f, flat, 30_000.0)
+        fun p(n: String, type: String, km: Double, az: Double): Place {
+            val ll = DoubleArray(2); f.destination(az, km * 1000, ll); return Place(1, n, type, ll[0], ll[1], 0)
+        }
+        val list = listOf(p("Duże", "town", 18.0, 2.0), p("Bliska", "village", 4.0, 5.0), p("Dalsza", "village", 9.0, -8.0),
+            p("Kolonia", "isolated_dwelling", 7.0, 1.0), p("Boczna", "village", 3.0, 90.0), p("Zaokno", "village", 0.1, 0.0))
+        val obs = PlaceLabels.nearest(list, f.lat, f.lon, 30_000.0).mapNotNull { Identifier.observePlace(t, it, 30_000.0) }
+        assertEquals(setOf("Duże", "Bliska", "Dalsza", "Boczna"), obs.map { it.p.name }.toSet())
+        assertTrue(obs.any { !it.visible })
+        assertEquals(listOf("Bliska", "Dalsza", "Duże"), PlaceLabels.select(obs, 0.0, 33.0, true).map { it.p.name }.let { l -> listOf(l[0]) + l.drop(1).sorted() })
+        assertTrue(PlaceLabels.select(obs, 0.0, 33.0, false).none { it.p.name == "Duże" })
     }
 
     // ---------------------------------------------------------------- triangulacja
